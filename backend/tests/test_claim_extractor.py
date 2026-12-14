@@ -22,6 +22,7 @@ def test_citation_keys_pandoc_and_latex():
     assert extract_citation_keys("Foo [@smith2023; @doe2020, p. 3].") == ["smith2023", "doe2020"]
     assert extract_citation_keys(r"Bar \citep[see][]{lee2019,kim2021}.") == ["lee2019", "kim2021"]
     assert extract_citation_keys("email me@example.com") == []
+    assert extract_citation_keys("x [@1]。") == ["1"]
 
 
 def test_extract_claims_offsets_and_filters():

@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 執筆中の文章（Markdown / LaTeX / プレーンテキスト）をリアルタイムにファクトチェックし、「真偽・裏付けステータス」と「書き直し推奨度」を可視化するローカル完結型Webアプリ。
 Paperpileで管理しているローカル論文PDF（Google Drive同期フォルダ等）およびWeb/学術検索API（Tavily / Semantic Scholar）を根拠ソースとして照合する。
 
-**現状（雛形段階）:** 主張抽出はヒューリスティック（文分割＋フィルタ）、`verifier.py` は LLM 未接続で常に `unverified` を返す。ベクトル検索は `sqlite_store.search_vec` まで実装済みだが埋め込み生成は未実装。インデクサは引用キーを解決せず、PDFファイル名をタイトルにしている。
+**現状:** 主張抽出はヒューリスティック（文分割＋フィルタ）。`verifier.py` は `STRICT_LLM_MODEL` 設定時に LLM で照合し、未設定なら `unverified` を返す。ベクトル検索は `sqlite_store.search_vec` まで実装済みだが埋め込み生成は未実装。インデクサは引用キーを解決せず、PDFファイル名をタイトルにしている。
 
 ## コマンド
 
@@ -43,16 +43,21 @@ npm run build
 5. **根拠検索**（`services/retriever.py`）: ローカル（`sqlite_store`、同期なので `asyncio.to_thread`）と Web 検索を並列実行。主張に引用キー（`[@key]` / `\cite{key}`）があれば、その論文を先に検索して上位に置く。片方が失敗しても他方の結果は返す。
 6. **配置と表示**: 結果の位置は「段落ハッシュ＋段落内オフセット」。フロントは現在の段落一覧から絶対位置を再計算する（`ResultCache.place`）。`EditorPane` は結果の計算元テキスト（`sourceDoc`）が現在の本文と完全一致するときだけデコレーションを差し替え、それ以外は既存デコレーションを編集に追従（map）させる。修正案の適用も対象範囲の本文が主張テキストと一致する場合のみ行う。
 
+7. **LLM照合**（`services/verifier.py` + `services/llm.py`）: 主張・段落の文脈・番号付き根拠を渡し、`VerdictOutput` を構造化出力で受け取る。Anthropic は強制ツール呼び出し（`tool_choice`）、Ollama は `/api/chat` の `format` に JSON Schema を渡す。根拠ゼロなら LLM を呼ばない。LLM の失敗はその主張だけ `unverified` にしてストリームは続ける。修正案は `clean_suggestion` で後処理する（元の文にない引用キーの除去、「旧 → 新」形式の破棄）。
+
 `indexer.py` はリクエスト経路と独立したCLIバッチで、PDFをページ単位で約1200字チャンクに分割して格納する。
 
 ### 守るべき不変条件
 - **型の同期**: `backend/app/schemas.py`（Pydantic）と `frontend/src/types/factcheck.ts` は同一スキーマ。片方を変えたら必ずもう片方も更新する。LLM の構造化出力スキーマもこの Pydantic モデルから生成する（`verifier.VerdictOutput`）。
 - **全文検索は trigram トークナイザ**: 日本語に単語境界がないため。クエリは `build_fts_query` で 3 文字以上の引用符付き部分文字列の OR に変換する（長いトークンは 4 文字ずつ分割）。FTS5 に生テキストを直接渡さない。
 - **チャンクIDの共有**: `chunks.id` = `chunks_fts.rowid` = `chunks_vec.rowid`。論文の再インデックス時は `upsert_paper` が3テーブルから古いチャンクを削除する。
+- **LLM 出力スキーマはフラットに、全フィールド必須に**: `VerdictOutput` は `$defs` を生まないよう Enum ではなく `Literal` を使い、デフォルト値を持たせない。小型モデル（qwen3:4b で確認）は任意フィールドを黙って省略し、修正案が一切返らなくなる。
+- **LLM が勝手な引用を足す前提で扱う**: 小型モデルは `[@1]` `[@key]` のような存在しない引用を付けがち。修正案をエディタに適用する前に必ず `clean_suggestion` を通す。
+- **テストは実 LLM を呼ばない**: `conftest.py` で `STRICT_LLM_MODEL=""` にしている。verifier のテストは `FakeLLM` を、クライアントのテストは `MockTransport` を使う（Anthropic SDK は `httpx` ではなく `httpx2` を使うので、そちらの `MockTransport` が必要）。FakeLLM に渡す辞書が `VerdictOutput` の検証に落ちると例外経路に入り、別の理由でテストが通ってしまうため、`status` も併せて確認する。
 - **プロバイダ切替は `config.py` 経由**: 検索プロバイダ・LLM・APIキーは `Settings` から読む。サービス層にハードコードしない。
 - **ローカル完結**: 論文本文とインデックスはローカル SQLite のみ。外部に出るのは検索クエリと LLM 呼び出しだけ。
 
 ## 技術スタック
 - Frontend: React 19 + Vite + TypeScript、CodeMirror 6、Tailwind CSS v4（`@tailwindcss/vite`）、vitest
 - Backend: Python 3.11+ / FastAPI / Uvicorn、PyMuPDF、SQLite（FTS5 + sqlite-vec）、httpx、pydantic-settings、pytest、ruff
-- LLM（予定）: 軽い処理（主張抽出・フィルタ）は Ollama または軽量クラウドモデル、厳密な照合・修正案生成は高精度モデル。いずれも構造化出力（JSON Schema）を使う。
+- LLM: 厳密な照合・修正案生成は Anthropic（`anthropic` SDK）または Ollama。主張抽出用の軽量 LLM は未接続。いずれも構造化出力を使う。

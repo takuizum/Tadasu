@@ -21,12 +21,13 @@ class Pipeline:
         claims = [c for seg in segments for c in extract_claims(seg)]
         if not claims:
             return
+        context = {seg.hash: seg.text for seg in segments}  # paragraph given to the verifier
         sem = asyncio.Semaphore(self.max_concurrency)
 
         async def check(claim: Claim) -> VerificationResult:
             async with sem:
                 evidence = await self.retriever.retrieve(claim)
-                return await self.verifier.verify(claim, evidence)
+                return await self.verifier.verify(claim, evidence, context.get(claim.segment_hash))
 
         tasks = [asyncio.create_task(check(c)) for c in claims]
         try:

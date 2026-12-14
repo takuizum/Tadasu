@@ -14,7 +14,7 @@ from app.schemas import Claim, Segment
 # Sentence enders: Japanese/full-width punctuation always; ASCII . only before whitespace/end
 _SENTENCE_RE = re.compile(r".+?(?:[。．！？!?]+|\.(?=\s)|\.$|$)", re.DOTALL)
 _PANDOC_CITE_RE = re.compile(r"\[[^\]]*?@[^\]]*\]")
-_PANDOC_KEY_RE = re.compile(r"@([A-Za-z0-9_][\w:.#$%&\-+?<>~/]*[\w])")
+_PANDOC_KEY_RE = re.compile(r"@([A-Za-z0-9_](?:[\w:.#$%&\-+?<>~/]*\w)?)")
 _LATEX_CITE_RE = re.compile(r"\\(?:[a-zA-Z]*cite[a-zA-Z]*)\*?(?:\[[^\]]*\])*\{([^}]+)\}")
 
 MIN_CLAIM_CHARS = 10

@@ -22,10 +22,15 @@ class Settings(BaseSettings):
     tavily_api_key: str | None = None
     semantic_scholar_api_key: str | None = None
 
-    # LLMs (not wired yet: see services/claim_extractor.py and services/verifier.py)
+    # LLMs. An empty/unset model disables that stage (verifier falls back to "unverified").
+    # light: claim extraction (not wired yet); strict: verification + rewrite suggestions
+    light_llm_provider: Literal["anthropic", "ollama"] = "ollama"
     light_llm_model: str | None = None
+    strict_llm_provider: Literal["anthropic", "ollama"] = "anthropic"
     strict_llm_model: str | None = None
+    anthropic_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"
+    llm_timeout_seconds: float = 120.0
 
     # Pipeline tuning
     max_concurrent_claims: int = 4

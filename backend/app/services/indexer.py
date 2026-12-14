@@ -15,7 +15,7 @@ import logging
 import sys
 from pathlib import Path
 
-import fitz  # PyMuPDF
+import pymupdf
 
 from app.config import get_settings
 from app.db.sqlite_store import PaperMeta, SqliteStore
@@ -36,7 +36,7 @@ def chunk_text(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP)
 
 def extract_pages(pdf_path: Path) -> list[tuple[int, str]]:
     chunks: list[tuple[int, str]] = []
-    with fitz.open(pdf_path) as doc:
+    with pymupdf.open(pdf_path) as doc:
         for page_no, page in enumerate(doc, start=1):
             for chunk in chunk_text(page.get_text()):
                 chunks.append((page_no, chunk))
