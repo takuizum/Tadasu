@@ -44,7 +44,8 @@ npm run build
 6. **配置と表示**: 結果の位置は「段落ハッシュ＋段落内オフセット」。フロントは現在の段落一覧から絶対位置を再計算する（`ResultCache.place`）。`EditorPane` は結果の計算元テキスト（`sourceDoc`）が現在の本文と完全一致するときだけデコレーションを差し替え、それ以外は既存デコレーションを編集に追従（map）させる。修正案の適用も対象範囲の本文が主張テキストと一致する場合のみ行う。
 
 7. **LLM照合**（`services/verifier.py` + `services/llm.py`）: 主張・段落の文脈・番号付き根拠を渡し、`VerdictOutput` を構造化出力で受け取る。Anthropic は強制ツール呼び出し（`tool_choice`）、Ollama は `/api/chat` の `format` に JSON Schema を渡す。根拠ゼロなら LLM を呼ばない。LLM の失敗はその主張だけ `unverified` にしてストリームは続ける。修正案は `clean_suggestion` で後処理する（元の文にない引用キーの除去、「旧 → 新」形式の破棄）。
-8. **確からしさの表示**: `VerificationResult.probability`（0〜1、判定不能なら null）を `frontend/src/lib/confidence.ts` が4段階（0.8 / 0.6 / 0.4 区切り）に分ける。エディタは段階ごとの背景色（`index.css` の `fc-level-N` / `fc-unrated`）で塗り、`EditorPane` の `hoverTooltip` が `claimTooltip.ts` のカードを出す。ホバーは装飾（`decorationField`）の `spec.result` から結果を引くので、本文を編集して位置がずれた後もカードが文に追従する。
+8. **確からしさの表示**: `VerificationResult.probability`（0〜1、判定不能なら null）を `frontend/src/lib/confidence.ts` が4段階（0.8 / 0.6 / 0.4 区切り）に分ける。エディタで色を付けるのは段階3・4（`isFlagged`）だけで、それ以外も装飾自体は置くのでホバーで詳細が出る。ホバーは装飾（`decorationField`）の `spec.result` から結果を引くので、本文を編集して位置がずれた後もカードが文に追従する。
+9. **手動検証と確認済み**: 手動範囲は `EditorPane` の `manualField`（編集に追従）が持ち、`onManualChange` で App に渡す。`manualSegments` が `forced: true` のセグメントにし、ハッシュは `manual\0` + 本文（同じ本文の段落とキャッシュを共有しないため）。バックエンドは forced を文分割・フィルタなしの1主張にする。OK 済みの文は本文（trim）をキーに localStorage に保存し、`CheckRequest.skip` で送ってパイプラインが除外する。本文が変われば一致しなくなり、自動で再検証される。OK を取り消したときは、その文を含むセグメントを `ResultCache.forget` で未完了に戻す（OK 中に検証した段落にはその文の結果がないため）。
 
 **ユーザー追加資料**（`routes_sources.py` + `services/sources.py`）: 「資料」タブから URL 追加・PDF アップロード・削除ができる。どれも Paperpile の論文と同じ `papers` テーブルに入り、`kind` 列で区別する（`paperpile` / `pdf` / `web`）。Web ページは trafilatura で本文だけ抽出し（文字コードは自動判定させるため bytes のまま渡す）、ページ番号のない資料のチャンクは `page=0`。アップロード PDF は内容の SHA-256 をファイル名にして `SOURCES_DIR` に保存するので、同じファイルの再アップロードは同じ行を更新する。資料が変わるとフロントは `recheckAll` でキャッシュを捨てて全文を再検証する。API から削除できるのは `pdf` / `web` だけで、Paperpile の論文はインデクサが管理する。
 

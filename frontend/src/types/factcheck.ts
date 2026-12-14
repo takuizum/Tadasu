@@ -9,10 +9,16 @@ export type VerificationStatus =
 export interface Segment {
   hash: string;
   text: string;
+  /** A span the user selected: checked as one claim, without the automatic filter */
+  forced?: boolean;
+  /** Paragraph around a forced span, given to the verifier */
+  context?: string | null;
 }
 
 export interface CheckRequest {
   segments: Segment[];
+  /** Claim texts the user marked OK: not verified until their text changes */
+  skip?: string[];
 }
 
 export interface CheckJob {
@@ -56,6 +62,8 @@ export interface VerificationResult {
 export interface PlacedResult extends VerificationResult {
   from: number;
   to: number;
+  /** Result of a range the user selected for checking (frontend only) */
+  manual: boolean;
 }
 
 // ---- user-added sources (backend: schemas.SourceInfo) ---------------------------------

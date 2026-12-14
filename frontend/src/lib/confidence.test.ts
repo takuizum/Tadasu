@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatProbability, levelOf, styleOf } from "./confidence";
+import { formatProbability, isFlagged, levelOf, styleOf } from "./confidence";
 
 describe("levelOf", () => {
   it("maps probabilities to four levels at 0.8 / 0.6 / 0.4", () => {
@@ -11,5 +11,9 @@ describe("levelOf", () => {
     expect(styleOf(null).label).toBe("未評価");
     expect(formatProbability(null)).toBe("—");
     expect(formatProbability(0.826)).toBe("83%");
+  });
+
+  it("flags only 不確か and 疑わしい", () => {
+    expect([0.9, 0.6, 0.59, 0.1, null].map(isFlagged)).toEqual([false, false, true, true, false]);
   });
 });

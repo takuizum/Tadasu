@@ -13,7 +13,7 @@ function el(tag: string, className: string, text?: string): HTMLElement {
 }
 
 /** Hover card shown over a highlighted claim in the editor. */
-export function renderClaimTooltip(r: VerificationResult): HTMLElement {
+export function renderClaimTooltip(r: VerificationResult, onApprove?: () => void): HTMLElement {
   const style = styleOf(r.probability);
   const root = el(
     "div",
@@ -53,6 +53,20 @@ export function renderClaimTooltip(r: VerificationResult): HTMLElement {
     const box = el("div", "rounded bg-green-50 px-2 py-1 text-green-800");
     box.append(el("span", "font-medium", "修正案: "), document.createTextNode(r.suggestion));
     root.append(box);
+  }
+  if (onApprove) {
+    const foot = el("div", "flex items-center justify-end gap-2 border-t border-slate-100 pt-2");
+    foot.append(el("span", "mr-auto text-slate-400", "問題なければ"));
+    const ok = el(
+      "button",
+      "rounded bg-slate-700 px-2 py-0.5 text-white hover:bg-slate-900",
+      "OK（今後は検証しない）",
+    ) as HTMLButtonElement;
+    ok.type = "button";
+    ok.addEventListener("mousedown", (e) => e.preventDefault()); // keep editor focus/selection
+    ok.addEventListener("click", onApprove);
+    foot.append(ok);
+    root.append(foot);
   }
   return root;
 }

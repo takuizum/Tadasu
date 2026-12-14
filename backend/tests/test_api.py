@@ -29,3 +29,21 @@ def test_job_is_consumed_once(client):
     job_id = client.post("/api/check", json={"segments": []}).json()["job_id"]
     assert [e for e, _ in read_events(client, job_id)] == ["done"]
     assert client.get(f"/api/check/{job_id}/stream").status_code == 404
+
+
+def test_skip_excludes_approved_claims_and_forced_span_is_one_claim(client):
+    para = "水は100度で沸騰する。氷は摂氏0度で融けて水になる。"
+    body = {
+        "segments": [
+            {"hash": "p", "text": para},
+            # Too short for the automatic filter, but the user selected it
+            {"hash": "f", "text": "  沸点は高い。 ", "forced": True, "context": para},
+        ],
+        "skip": ["水は100度で沸騰する。"],
+    }
+    job_id = client.post("/api/check", json=body).json()["job_id"]
+    results = [d for e, d in read_events(client, job_id) if e == "result"]
+    claims = sorted((d["claim"]["segment_hash"], d["claim"]["text"]) for d in results)
+    assert claims == [("f", "沸点は高い。"), ("p", "氷は摂氏0度で融けて水になる。")]
+    forced = next(d for d in results if d["claim"]["segment_hash"] == "f")
+    assert (forced["claim"]["start"], forced["claim"]["end"]) == (2, 8)

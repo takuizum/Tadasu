@@ -7,12 +7,6 @@ body,
 }
 
 /* Editor highlights: 4 confidence levels (lib/confidence.ts) + not judged */
-.fc-level-1 {
-  background-color: rgb(209 250 229 / 0.7); /* emerald-100 */
-}
-.fc-level-2 {
-  background-color: rgb(236 252 203 / 0.8); /* lime-100 */
-}
 .fc-level-3 {
   background-color: rgb(254 243 199 / 0.9); /* amber-100 */
 }
@@ -21,9 +15,9 @@ body,
   text-decoration: underline wavy rgb(239 68 68);
   text-underline-offset: 3px;
 }
-.fc-unrated {
-  text-decoration: underline dotted rgb(148 163 184);
-  text-underline-offset: 3px;
+/* Range the user selected for checking (EditorPane manualField) */
+.fc-manual {
+  border-bottom: 2px dashed rgb(99 102 241 / 0.7); /* indigo-500 */
 }
 .fc-active {
   outline: 1px solid rgb(59 130 246 / 0.6);

@@ -35,4 +35,22 @@ describe("ResultCache", () => {
     expect(cache.pending(segs).map((s) => s.hash)).toEqual(["b"]);
     expect(cache.place(segs)).toEqual([]);
   });
+
+  it("forget() makes a complete segment pending again", () => {
+    const cache = new ResultCache();
+    const seg = { hash: "a", text: "abc", from: 0 };
+    cache.add(result("a", 0, 3));
+    cache.markComplete(["a"]);
+    expect(cache.pending([seg])).toEqual([]);
+    cache.forget(["a"]);
+    expect(cache.pending([seg])).toEqual([seg]);
+    expect(cache.place([seg])).toEqual([]);
+  });
+
+  it("marks results of manual ranges", () => {
+    const cache = new ResultCache();
+    cache.add(result("m", 0, 3));
+    const [placed] = cache.place([{ hash: "m", text: "abc", from: 10, forced: true }]);
+    expect([placed.from, placed.to, placed.manual]).toEqual([10, 13, true]);
+  });
 });

@@ -18,14 +18,23 @@ class VerificationStatus(StrEnum):
 
 
 class Segment(BaseModel):
-    """A paragraph of the document. `hash` is computed by the frontend over `text`."""
+    """A paragraph of the document, or a span the user selected for checking.
+
+    `hash` is computed by the frontend. A `forced` segment is checked as one claim as-is:
+    no sentence splitting and no "is this checkable" filter. `context` is the surrounding
+    paragraph for a forced span (given to the verifier).
+    """
 
     hash: str
     text: str
+    forced: bool = False
+    context: str | None = None
 
 
 class CheckRequest(BaseModel):
     segments: list[Segment]
+    # Claim texts the user marked OK: not verified again until their text changes
+    skip: list[str] = Field(default_factory=list)
 
 
 class CheckJob(BaseModel):

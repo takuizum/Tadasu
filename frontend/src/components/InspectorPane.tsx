@@ -5,16 +5,46 @@ import type { PlacedResult } from "../types/factcheck";
 interface Props {
   results: PlacedResult[];
   activeId: string | null;
+  /** true: also list claims judged likely (not highlighted in the editor) */
+  showAll: boolean;
+  onShowAllChange(showAll: boolean): void;
   onSelect(result: PlacedResult): void;
   onApply(result: PlacedResult): void;
+  onApprove(result: PlacedResult): void;
 }
 
-export function InspectorPane({ results, activeId, onSelect, onApply }: Props) {
-  if (results.length === 0) {
-    return <p className="p-4 text-sm text-slate-500">表示する検証結果はありません。</p>;
-  }
+export function InspectorPane(props: Props) {
+  const { results, activeId, showAll, onShowAllChange, onSelect, onApply, onApprove } = props;
   return (
-    <ul className="space-y-3 p-3">
+    <div className="space-y-3 p-3">
+      <label className="flex items-center gap-1 text-xs text-slate-600">
+        <input type="checkbox" checked={showAll} onChange={(e) => onShowAllChange(e.target.checked)} />
+        確からしい文も表示する（通常は「不確か」「疑わしい」と手動検証の文だけ）
+      </label>
+      {results.length === 0 ? (
+        <p className="text-sm text-slate-500">要確認の文はありません。</p>
+      ) : (
+        <ResultList
+          results={results}
+          activeId={activeId}
+          onSelect={onSelect}
+          onApply={onApply}
+          onApprove={onApprove}
+        />
+      )}
+    </div>
+  );
+}
+
+function ResultList({
+  results,
+  activeId,
+  onSelect,
+  onApply,
+  onApprove,
+}: Pick<Props, "results" | "activeId" | "onSelect" | "onApply" | "onApprove">) {
+  return (
+    <ul className="space-y-3">
       {results.map((r) => {
         const status = STATUS_LABEL[r.status];
         return (
@@ -33,9 +63,23 @@ export function InspectorPane({ results, activeId, onSelect, onApply }: Props) {
                 {styleOf(r.probability).label}
                 {r.probability !== null && ` ${formatProbability(r.probability)}`}
               </span>
+              {r.manual && (
+                <span className="rounded bg-indigo-50 px-2 py-0.5 text-xs text-indigo-700">手動</span>
+              )}
               <span className="ml-auto text-xs text-slate-500">
                 書き直し: {PRIORITY_LABEL[r.rewrite_priority] ?? r.rewrite_priority}
               </span>
+              <button
+                type="button"
+                title="この文を確認済みにして、文が変わるまで検証しない"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onApprove(r);
+                }}
+                className="rounded border border-slate-300 px-2 py-0.5 text-xs text-slate-600 hover:bg-slate-100"
+              >
+                OK
+              </button>
             </div>
             <p className="mb-2 text-slate-800">{r.claim.text}</p>
             <p className="mb-2 text-xs text-slate-600">{r.rationale}</p>

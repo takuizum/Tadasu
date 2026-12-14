@@ -106,7 +106,7 @@ async def stream_check(job_id: str) -> StreamingResponse:
 
     async def events() -> AsyncIterator[str]:
         try:
-            async for result in pipeline.run(req.segments):
+            async for result in pipeline.run(req.segments, req.skip):
                 yield _sse("result", result.model_dump_json())
             yield _sse("done", "{}")
         except Exception as e:  # surface pipeline failures to the client instead of hanging

@@ -8,11 +8,13 @@ interface Props {
   error: string | null;
   /** Probabilities of all current results (null = not judged) */
   probabilities: (number | null)[];
+  /** Number of sentences marked OK */
+  approved: number;
   scope: Scope;
   onScopeChange(scope: Scope): void;
 }
 
-export function StatusBar({ status, error, probabilities, scope, onScopeChange }: Props) {
+export function StatusBar({ status, error, probabilities, approved, scope, onScopeChange }: Props) {
   const counts = new Map<number | null, number>();
   for (const p of probabilities) {
     const level = levelOf(p);
@@ -36,6 +38,7 @@ export function StatusBar({ status, error, probabilities, scope, onScopeChange }
             {c.label} {counts.get(c.key) ?? 0}
           </span>
         ))}
+        <span className="rounded bg-slate-200 px-1.5 py-0.5">確認済み {approved}</span>
       </span>
       <label className="ml-auto flex items-center gap-1">
         <input
