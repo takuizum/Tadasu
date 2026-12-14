@@ -1,0 +1,98 @@
+"""API for evidence sources the user adds in the app (web pages, PDF URLs, uploaded PDFs).
+
+    GET    /api/sources                       → list[SourceInfo]
+    POST   /api/sources/url   {"url": ...}    → SourceInfo   (re-adding a URL re-fetches it)
+    POST   /api/sources/pdf?filename=x.pdf    → SourceInfo   (raw application/pdf body)
+    DELETE /api/sources/{id}                  → 204
+
+Paperpile papers are not listed or deletable here; they are managed by the indexer CLI.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import time
+from pathlib import Path
+
+import httpx
+from fastapi import APIRouter, HTTPException, Query, Request, Response
+
+from app.db.sqlite_store import USER_SOURCE_KINDS, PaperMeta, SourceRow, SqliteStore
+from app.schemas import AddUrlRequest, SourceInfo
+from app.services.sources import MAX_BYTES, ExtractedSource, SourceError, fetch_url, pdf_to_source
+
+router = APIRouter(prefix="/api/sources")
+
+
+def _store(request: Request) -> SqliteStore:
+    return request.app.state.store
+
+
+def _info(row: SourceRow) -> SourceInfo:
+    return SourceInfo(
+        id=row.id,
+        kind=row.kind,
+        title=row.title,
+        url=row.url,
+        chunks=row.chunks,
+        added_at=row.mtime,
+    )
+
+
+async def _save(store: SqliteStore, src: ExtractedSource, path: str, kind: str) -> SourceInfo:
+    meta = PaperMeta(path=path, title=src.title, kind=kind, url=src.url, mtime=time.time())
+    paper_id = await asyncio.to_thread(store.upsert_paper, meta, src.pages)
+    row = next(r for r in store.list_sources() if r.id == paper_id)
+    return _info(row)
+
+
+@router.get("", response_model=list[SourceInfo])
+async def list_sources(request: Request) -> list[SourceInfo]:
+    return [_info(r) for r in _store(request).list_sources()]
+
+
+@router.post("/url", response_model=SourceInfo)
+async def add_url(body: AddUrlRequest, request: Request) -> SourceInfo:
+    client: httpx.AsyncClient = request.app.state.http
+    try:
+        src = await fetch_url(body.url, client)
+    except SourceError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    except httpx.HTTPStatusError as e:
+        raise HTTPException(
+            status_code=502, detail=f"取得に失敗しました（HTTP {e.response.status_code}）。"
+        ) from e
+    except httpx.HTTPError as e:
+        raise HTTPException(status_code=502, detail=f"取得に失敗しました: {e}") from e
+    assert src.url
+    return await _save(_store(request), src, src.url, "web")
+
+
+@router.post("/pdf", response_model=SourceInfo)
+async def upload_pdf(request: Request, filename: str = Query(...)) -> SourceInfo:
+    data = await request.body()
+    if len(data) > MAX_BYTES:
+        raise HTTPException(status_code=413, detail="ファイルが大きすぎます。")
+    title = Path(filename).stem or "uploaded"
+    try:
+        src = await asyncio.to_thread(pdf_to_source, data, title)
+    except SourceError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+    # Content-addressed, so uploading the same file twice updates one entry
+    sources_dir: Path = request.app.state.settings.sources_dir
+    sources_dir.mkdir(parents=True, exist_ok=True)
+    dest = sources_dir / f"{hashlib.sha256(data).hexdigest()[:16]}.pdf"
+    dest.write_bytes(data)
+    return await _save(_store(request), src, str(dest), "pdf")
+
+
+@router.delete("/{source_id}", status_code=204)
+async def delete_source(source_id: int, request: Request) -> Response:
+    store = _store(request)
+    if not any(r.id == source_id for r in store.list_sources(USER_SOURCE_KINDS)):
+        raise HTTPException(status_code=404, detail="資料が見つかりません。")
+    deleted = store.delete_paper(source_id)
+    if deleted and deleted.kind == "pdf":
+        Path(deleted.path).unlink(missing_ok=True)
+    return Response(status_code=204)

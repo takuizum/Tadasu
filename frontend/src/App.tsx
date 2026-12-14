@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import { EditorPane, type EditorHandle } from "./components/EditorPane";
 import { InspectorPane } from "./components/InspectorPane";
+import { SourcesPanel } from "./components/SourcesPanel";
 import { type Scope, StatusBar } from "./components/StatusBar";
 import { useFactCheck } from "./hooks/useFactCheck";
 import type { PlacedResult } from "./types/factcheck";
@@ -19,7 +20,8 @@ export default function App() {
   const [cursor, setCursor] = useState(0);
   const [scope, setScope] = useState<Scope>("all");
   const [activeId, setActiveId] = useState<string | null>(null);
-  const { results, sourceDoc, status, error } = useFactCheck(doc, sentenceEnded);
+  const [tab, setTab] = useState<"results" | "sources">("results");
+  const { results, sourceDoc, status, error, recheckAll } = useFactCheck(doc, sentenceEnded);
 
   const onChange = useCallback((next: string, ended: boolean) => {
     setDoc(next);
@@ -52,13 +54,40 @@ export default function App() {
             onCursor={setCursor}
           />
         </section>
-        <aside className="min-h-0 overflow-auto bg-slate-50">
-          <InspectorPane
-            results={visible}
-            activeId={activeId}
-            onSelect={(r) => setActiveId(r.claim.id)}
-            onApply={onApply}
-          />
+        <aside className="flex min-h-0 flex-col bg-slate-50">
+          <nav className="flex border-b border-slate-200 text-sm">
+            {(
+              [
+                ["results", "検証結果"],
+                ["sources", "資料"],
+              ] as const
+            ).map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setTab(key)}
+                className={`px-4 py-2 ${
+                  tab === key
+                    ? "border-b-2 border-blue-600 font-medium text-blue-700"
+                    : "text-slate-500 hover:text-slate-800"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </nav>
+          <div className="min-h-0 flex-1 overflow-auto">
+            {tab === "results" ? (
+              <InspectorPane
+                results={visible}
+                activeId={activeId}
+                onSelect={(r) => setActiveId(r.claim.id)}
+                onApply={onApply}
+              />
+            ) : (
+              <SourcesPanel onChanged={recheckAll} />
+            )}
+          </div>
         </aside>
       </main>
       <StatusBar

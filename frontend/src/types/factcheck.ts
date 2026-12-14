@@ -55,3 +55,17 @@ export interface PlacedResult extends VerificationResult {
   from: number;
   to: number;
 }
+
+// ---- user-added sources (backend: schemas.SourceInfo) ---------------------------------
+
+export type SourceKind = "pdf" | "web";
+
+export interface SourceInfo {
+  id: number;
+  kind: SourceKind;
+  title: string;
+  url: string | null;
+  chunks: number;
+  /** unix seconds */
+  added_at: number;
+}

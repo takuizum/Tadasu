@@ -64,8 +64,9 @@ class Retriever:
         return [
             Evidence(
                 source="local",
-                title=f"{h.title} (p.{h.page})",
+                title=f"{h.title} (p.{h.page})" if h.page else h.title,
                 snippet=h.text[:_SNIPPET_CHARS],
+                url=h.url,
                 citation_key=h.citation_key,
                 score=h.score,
             )

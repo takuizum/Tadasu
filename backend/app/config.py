@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     # Paperpile BibTeX export: maps PDFs to citation keys, authors and years
     paperpile_bib: Path | None = None
     embedding_dim: int = 768
+    # Where uploaded PDFs are kept (web pages are stored only as text in the DB)
+    sources_dir: Path = Path("data/sources")
 
     # External search: "none" disables web search entirely
     search_provider: Literal["none", "tavily", "semantic_scholar"] = "none"

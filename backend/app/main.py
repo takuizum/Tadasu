@@ -13,12 +13,14 @@ import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import httpx
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 
 from app.config import get_settings
 from app.db.sqlite_store import SqliteStore
+from app.routes_sources import router as sources_router
 from app.schemas import CheckJob, CheckRequest
 from app.services.pipeline import Pipeline
 from app.services.retriever import Retriever
@@ -33,10 +35,14 @@ MAX_PENDING_JOBS = 32
 async def lifespan(app: FastAPI):
     settings = get_settings()
     store = SqliteStore(settings.db_path, settings.embedding_dim)
+    app.state.settings = settings
+    app.state.store = store
+    app.state.http = httpx.AsyncClient(timeout=30)  # fetching user-added web sources
     app.state.pipeline = Pipeline(
         Retriever(store, settings), Verifier(settings), settings.max_concurrent_claims
     )
     yield
+    await app.state.http.aclose()
     store.close()
 
 
@@ -47,6 +53,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(sources_router)
 
 
 @app.get("/api/health")

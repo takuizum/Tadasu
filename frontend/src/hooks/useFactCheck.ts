@@ -21,7 +21,10 @@ const SENTENCE_END_DELAY_MS = 600;
  * results over SSE. Starting a new check closes the previous stream; its unfinished
  * paragraphs are re-requested.
  */
-export function useFactCheck(doc: string, sentenceEnded: boolean): FactCheckState {
+export function useFactCheck(
+  doc: string,
+  sentenceEnded: boolean,
+): FactCheckState & { recheckAll(): void } {
   const cache = useRef(new ResultCache()).current;
   const esRef = useRef<EventSource | null>(null);
   const inflightRef = useRef<string[]>([]);
@@ -107,5 +110,14 @@ export function useFactCheck(doc: string, sentenceEnded: boolean): FactCheckStat
 
   useEffect(() => cancelStream, [cancelStream]);
 
-  return state;
+  // Re-check the whole document now, e.g. after evidence sources were added or removed
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const recheckAll = useCallback(() => {
+    cancelStream();
+    cache.clear();
+    void run(docRef.current);
+  }, [cache, cancelStream, run]);
+
+  return { ...state, recheckAll };
 }

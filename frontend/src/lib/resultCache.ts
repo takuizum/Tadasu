@@ -33,6 +33,12 @@ export class ResultCache {
     this.results.set(h, list);
   }
 
+  /** Forget everything, e.g. after the evidence sources changed. */
+  clear(): void {
+    this.results.clear();
+    this.complete.clear();
+  }
+
   markComplete(hashes: Iterable<string>): void {
     for (const h of hashes) this.complete.add(h);
   }

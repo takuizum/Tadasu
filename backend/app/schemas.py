@@ -59,3 +59,21 @@ class VerificationResult(BaseModel):
     rationale: str
     evidence: list[Evidence] = Field(default_factory=list)
     suggestion: str | None = None
+
+
+# ---- user-added sources -----------------------------------------------------------------
+
+SourceKind = Literal["pdf", "web"]
+
+
+class AddUrlRequest(BaseModel):
+    url: str
+
+
+class SourceInfo(BaseModel):
+    id: int
+    kind: SourceKind
+    title: str
+    url: str | None = None
+    chunks: int
+    added_at: float  # unix seconds
