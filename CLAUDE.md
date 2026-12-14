@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 執筆中の文章（Markdown / LaTeX / プレーンテキスト）をリアルタイムにファクトチェックし、「真偽・裏付けステータス」と「書き直し推奨度」を可視化するローカル完結型Webアプリ。
 Paperpileで管理しているローカル論文PDF（Google Drive同期フォルダ等）、ユーザーが画面から追加したWebページ・PDF、Web/学術検索API（Tavily / Semantic Scholar）を根拠ソースとして照合する。
 
-**現状:** 主張抽出はヒューリスティック（文分割＋フィルタ）。`verifier.py` は `STRICT_LLM_MODEL` 設定時に LLM で照合し、未設定なら `unverified` を返す。ベクトル検索は `sqlite_store.search_vec` まで実装済みだが埋め込み生成は未実装。
+**現状:** 主張抽出はヒューリスティック（文分割＋フィルタ）。`verifier.py` は `STRICT_LLM_MODEL` 設定時に LLM で照合し、未設定なら `unverified` を返す。ベクトル検索は `EMBEDDING_MODEL`（Ollama）設定時のみ有効。
 
 ## コマンド
 
@@ -40,12 +40,14 @@ npm run build
 2. **デバウンスと差分送信**（`hooks/useFactCheck.ts` + `lib/resultCache.ts`）: 入力停止 2.5 秒、文末記号の入力時は 0.6 秒で発火。`done` まで受信し終えた段落ハッシュだけを「完了」とみなし、それ以外を送る。新しい検証が始まると前のストリームを閉じ、未完了段落の途中結果は捨てて再送する。
 3. **2段階のSSE**（`backend/app/main.py`）: EventSource は GET しかできないため `POST /api/check` → `job_id`、`GET /api/check/{job_id}/stream` で `result`* → `done`（または `error`）を受信。ジョブは最初の GET で消費されるため、フロントは EventSource の自動再接続を許さず `error` で必ず閉じる。パイプラインはストリーム内で実行されるので、接続を閉じれば処理もキャンセルされる。
 4. **パイプライン**（`services/pipeline.py`）: `claim_extractor` → `retriever` → `verifier` を主張ごとに並列実行（`MAX_CONCURRENT_CLAIMS`）し、完了順に返す。
-5. **根拠検索**（`services/retriever.py`）: ローカル（`sqlite_store`、同期なので `asyncio.to_thread`）と Web 検索を並列実行。主張に引用キー（`[@key]` / `\cite{key}`）があれば、その論文を先に検索して上位に置く。片方が失敗しても他方の結果は返す。
+5. **根拠検索**（`services/retriever.py`）: ローカル（`sqlite_store`、同期なので `asyncio.to_thread`）と Web 検索を並列実行。ローカルは全文検索（FTS5）とベクトル検索（sqlite-vec、コサイン）を RRF（`fuse`）で統合する。ベクトル側は `VECTOR_MIN_SIMILARITY`（既定 0.4）未満を捨てる（捨てないと常に何かしら返り、無関係な根拠で毎回 LLM を呼ぶことになる）。0.4 は qwen3-embedding:0.6b＋クエリ指示文で、約700字の区画を使って実測した値（関連ペア 0.49〜0.73）。区画が長いほど類似度は下がるので、0.5 以上にすると関連する根拠を落とす。クエリの埋め込みに失敗したら全文検索だけで続ける。LLM には区画全体（最大1200字）を渡す。主張に引用キー（`[@key]` / `\cite{key}`）があれば、その論文を先に検索して上位に置く。片方が失敗しても他方の結果は返す。
 6. **配置と表示**: 結果の位置は「段落ハッシュ＋段落内オフセット」。フロントは現在の段落一覧から絶対位置を再計算する（`ResultCache.place`）。`EditorPane` は結果の計算元テキスト（`sourceDoc`）が現在の本文と完全一致するときだけデコレーションを差し替え、それ以外は既存デコレーションを編集に追従（map）させる。修正案の適用も対象範囲の本文が主張テキストと一致する場合のみ行う。
 
 7. **LLM照合**（`services/verifier.py` + `services/llm.py`）: 主張・段落の文脈・番号付き根拠を渡し、`VerdictOutput` を構造化出力で受け取る。Anthropic は強制ツール呼び出し（`tool_choice`）、Ollama は `/api/chat` の `format` に JSON Schema を渡す。根拠ゼロなら LLM を呼ばない。LLM の失敗はその主張だけ `unverified` にしてストリームは続ける。修正案は `clean_suggestion` で後処理する（元の文にない引用キーの除去、「旧 → 新」形式の破棄）。
 
 **ユーザー追加資料**（`routes_sources.py` + `services/sources.py`）: 「資料」タブから URL 追加・PDF アップロード・削除ができる。どれも Paperpile の論文と同じ `papers` テーブルに入り、`kind` 列で区別する（`paperpile` / `pdf` / `web`）。Web ページは trafilatura で本文だけ抽出し（文字コードは自動判定させるため bytes のまま渡す）、ページ番号のない資料のチャンクは `page=0`。アップロード PDF は内容の SHA-256 をファイル名にして `SOURCES_DIR` に保存するので、同じファイルの再アップロードは同じ行を更新する。資料が変わるとフロントは `recheckAll` でキャッシュを捨てて全文を再検証する。API から削除できるのは `pdf` / `web` だけで、Paperpile の論文はインデクサが管理する。
+
+**埋め込み**（`services/embeddings.py`）: `VectorIndex` が埋め込みモデルとストアをつなぐ。`chunks_vec` の次元はモデルで決まるため起動時には作らず、`prepare` が1回埋め込んで次元を調べてから `configure_vec` で作る。モデル名と次元は `meta` テーブルに保存し、変わったらテーブルを作り直す。`ready`（保存済みベクトルのモデル＝設定中のモデル）のときだけ検索に使う。`backfill` はベクトルのない区画を埋めるだけの冪等な処理で、サーバー起動時（バックグラウンド）、インデクサ実行後、資料追加時（応答前）に呼ばれる。同時実行はロックで1本にする。
 
 `indexer.py` はリクエスト経路と独立したCLIバッチで、PDFをページ単位で約1200字チャンクに分割して格納する。Paperpile の BibTeX（`bibtex.py` で読む）があれば `paper_matcher.py` で各PDFを引用キーに対応付ける。実際の Paperpile エクスポートには `file` フィールドがないため、主な経路は「ファイル名 `著者 年 - タイトル.pdf` のタイトル部分 ↔ BibTeX の title」の正規化一致・前方一致（長いタイトルは途中で切れる）。ファイル名ではタイトル中の `:` が ` - ` に置き換わり、著者がいない論文は先頭が `切れたタイトル...` になる。PDF が未変更でも BibTeX が変わっていれば書誌情報だけ更新する（`update_paper_meta`）。
 

@@ -17,7 +17,15 @@ class Settings(BaseSettings):
     paperpile_dir: Path | None = None
     # Paperpile BibTeX export: maps PDFs to citation keys, authors and years
     paperpile_bib: Path | None = None
-    embedding_dim: int = 768
+    # Vector search: embeddings via Ollama. Unset model → full-text search only.
+    embedding_provider: Literal["none", "ollama"] = "ollama"
+    embedding_model: str | None = None
+    embedding_query_prefix: str = ""
+    embedding_document_prefix: str = ""
+    # Vector hits less similar than this (cosine, -1..1) are dropped as unrelated.
+    # 0.4 measured with qwen3-embedding:0.6b + query instruction on ~700-char chunks:
+    # related claim/passage pairs scored 0.49-0.73, cross-topic pairs below that.
+    vector_min_similarity: float = 0.4
     # Where uploaded PDFs are kept (web pages are stored only as text in the DB)
     sources_dir: Path = Path("data/sources")
 

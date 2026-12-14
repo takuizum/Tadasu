@@ -4,8 +4,11 @@ A "paper" row is any indexed document: a Paperpile PDF (kind="paperpile"), or a 
 user added in the app: an uploaded PDF (kind="pdf") or a fetched web page/PDF URL (kind="web").
 
 The trigram tokenizer is used so Japanese text (no word boundaries) is searchable.
-The vector table is created only when the sqlite-vec extension can be loaded; nothing writes
-embeddings yet (embedding model is still TODO), so `search_vec` returns [] on an empty index.
+
+Vectors live in `chunks_vec` (sqlite-vec, cosine distance). Its dimension depends on the
+embedding model, so the table is created by `configure_vec(model, dim)`, not at startup, and
+is dropped and rebuilt when the model changes (old vectors are meaningless for a new model).
+The model and dimension are remembered in the `meta` table.
 
 One connection is shared by the API (event loop thread) and retrieval (worker threads via
 asyncio.to_thread), so every public method holds `_lock`.
@@ -97,14 +100,13 @@ def _hit(r: sqlite3.Row, score: float) -> ChunkHit:
 
 
 class SqliteStore:
-    def __init__(self, db_path: Path | str, embedding_dim: int = 768) -> None:
+    def __init__(self, db_path: Path | str) -> None:
         if str(db_path) != ":memory:":
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self._lock = threading.RLock()
-        self.embedding_dim = embedding_dim
-        self.vec_enabled = self._load_sqlite_vec()
+        self.vec_available = self._load_sqlite_vec()
         self._init_schema()
 
     def _load_sqlite_vec(self) -> bool:
@@ -148,11 +150,87 @@ class SqliteStore:
             )
         if "url" not in cols:
             self.conn.execute("ALTER TABLE papers ADD COLUMN url TEXT")
-        if self.vec_enabled:
+        self.conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        self.conn.commit()
+
+    # ---- vectors --------------------------------------------------------------------------
+
+    def _meta(self, key: str) -> str | None:
+        row = self.conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else None
+
+    def _vec_table_exists(self) -> bool:
+        return (
             self.conn.execute(
-                "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec "
-                f"USING vec0(embedding float[{self.embedding_dim}])"
-            )
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='chunks_vec'"
+            ).fetchone()
+            is not None
+        )
+
+    @property
+    def vec_model(self) -> str | None:
+        """Embedding model the stored vectors belong to (None: no usable vector table)."""
+        with self._lock:
+            if not self.vec_available or not self._vec_table_exists():
+                return None
+            return self._meta("vec_model")
+
+    @_locked
+    def configure_vec(self, model: str, dim: int) -> bool:
+        """Make chunks_vec hold `dim`-dim vectors of `model`. Returns True if (re)created."""
+        if not self.vec_available:
+            raise RuntimeError("sqlite-vec extension is not available")
+        if (
+            self._vec_table_exists()
+            and self._meta("vec_model") == model
+            and self._meta("vec_dim") == str(dim)
+        ):
+            return False
+        self.conn.execute("DROP TABLE IF EXISTS chunks_vec")
+        self.conn.execute(
+            f"CREATE VIRTUAL TABLE chunks_vec USING vec0("
+            f"embedding float[{int(dim)}] distance_metric=cosine)"
+        )
+        self.conn.executemany(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+            [("vec_model", model), ("vec_dim", str(dim))],
+        )
+        self.conn.commit()
+        return True
+
+    @_locked
+    def chunks_missing_embedding(self, limit: int) -> list[tuple[int, str]]:
+        if not self._vec_table_exists():
+            return []
+        rows = self.conn.execute(
+            "SELECT id, text FROM chunks WHERE id NOT IN (SELECT rowid FROM chunks_vec) "
+            "ORDER BY id LIMIT ?",
+            (limit,),
+        )
+        return [(r["id"], r["text"]) for r in rows]
+
+    @_locked
+    def embedding_counts(self) -> tuple[int, int]:
+        """(chunks with a vector, all chunks)."""
+        total = self.conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        if not self._vec_table_exists():
+            return 0, total
+        done = self.conn.execute("SELECT COUNT(*) FROM chunks_vec").fetchone()[0]
+        return done, total
+
+    @_locked
+    def set_embeddings(self, items: list[tuple[int, list[float]]]) -> None:
+        # Chunks deleted while their batch was being embedded must not get orphan vectors
+        ids = [i for i, _ in items]
+        marks = ",".join("?" * len(ids))
+        alive = {
+            r["id"] for r in self.conn.execute(f"SELECT id FROM chunks WHERE id IN ({marks})", ids)
+        }
+        self.conn.execute(f"DELETE FROM chunks_vec WHERE rowid IN ({marks})", ids)
+        self.conn.executemany(
+            "INSERT INTO chunks_vec (rowid, embedding) VALUES (?, ?)",
+            [(i, _serialize_f32(v)) for i, v in items if i in alive],
+        )
         self.conn.commit()
 
     # ---- writes ---------------------------------------------------------------------------
@@ -233,19 +311,9 @@ class SqliteStore:
             return
         marks = ",".join("?" * len(ids))
         self.conn.execute(f"DELETE FROM chunks_fts WHERE rowid IN ({marks})", ids)
-        if self.vec_enabled:
+        if self._vec_table_exists():
             self.conn.execute(f"DELETE FROM chunks_vec WHERE rowid IN ({marks})", ids)
         self.conn.execute("DELETE FROM chunks WHERE paper_id = ?", (paper_id,))
-
-    @_locked
-    def set_embedding(self, chunk_id: int, embedding: list[float]) -> None:
-        if not self.vec_enabled:
-            raise RuntimeError("sqlite-vec is not available")
-        self.conn.execute(
-            "INSERT OR REPLACE INTO chunks_vec (rowid, embedding) VALUES (?, ?)",
-            (chunk_id, _serialize_f32(embedding)),
-        )
-        self.conn.commit()
 
     # ---- reads ----------------------------------------------------------------------------
 
@@ -287,21 +355,28 @@ class SqliteStore:
         return [_hit(r, -float(r["rank"])) for r in self.conn.execute(sql, params)]
 
     @_locked
-    def search_vec(self, embedding: list[float], limit: int = 5) -> list[ChunkHit]:
-        if not self.vec_enabled:
+    def search_vec(
+        self, embedding: list[float], limit: int = 5, citation_key: str | None = None
+    ) -> list[ChunkHit]:
+        if not self._vec_table_exists():
             return []
-        rows = self.conn.execute(
-            f"""
+        # KNN picks k nearest first and filters after, so over-fetch when filtering by paper
+        k = limit if citation_key is None else max(limit * 20, 200)
+        sql = f"""
             SELECT {_HIT_COLS}, v.distance
             FROM chunks_vec v
             JOIN chunks c ON c.id = v.rowid
             JOIN papers p ON p.id = c.paper_id
             WHERE v.embedding MATCH ? AND k = ?
-            ORDER BY v.distance
-            """,
-            (_serialize_f32(embedding), limit),
-        )
-        return [_hit(r, -float(r["distance"])) for r in rows]
+        """
+        params: list[object] = [_serialize_f32(embedding), k]
+        if citation_key:
+            sql += " AND p.citation_key = ?"
+            params.append(citation_key)
+        sql += " ORDER BY v.distance LIMIT ?"
+        params.append(limit)
+        # cosine distance: 0 = same direction; score = similarity
+        return [_hit(r, 1.0 - float(r["distance"])) for r in self.conn.execute(sql, params)]
 
     @_locked
     def close(self) -> None:

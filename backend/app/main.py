@@ -8,7 +8,9 @@ The pipeline runs inside the stream, so closing the EventSource cancels the work
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -22,9 +24,12 @@ from app.config import get_settings
 from app.db.sqlite_store import SqliteStore
 from app.routes_sources import router as sources_router
 from app.schemas import CheckJob, CheckRequest
+from app.services.embeddings import VectorIndex, make_vector_index
 from app.services.pipeline import Pipeline
 from app.services.retriever import Retriever
 from app.services.verifier import Verifier
+
+log = logging.getLogger(__name__)
 
 # Pending jobs: created by POST, consumed (popped) by the first GET stream
 _jobs: dict[str, CheckRequest] = {}
@@ -34,16 +39,34 @@ MAX_PENDING_JOBS = 32
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     settings = get_settings()
-    store = SqliteStore(settings.db_path, settings.embedding_dim)
+    store = SqliteStore(settings.db_path)
     app.state.settings = settings
     app.state.store = store
     app.state.http = httpx.AsyncClient(timeout=30)  # fetching user-added web sources
+    vectors = make_vector_index(store, settings)
+    app.state.vectors = vectors
     app.state.pipeline = Pipeline(
-        Retriever(store, settings), Verifier(settings), settings.max_concurrent_claims
+        Retriever(store, settings, vectors), Verifier(settings), settings.max_concurrent_claims
     )
+    # Embed chunks indexed without vectors (new model, CLI run without Ollama, ...) in the
+    # background; until done, retrieval uses full text plus whatever vectors exist.
+    backfill = asyncio.create_task(_startup_backfill(vectors)) if vectors else None
     yield
+    if backfill:
+        backfill.cancel()
     await app.state.http.aclose()
     store.close()
+
+
+async def _startup_backfill(vectors: VectorIndex) -> None:
+    try:
+        n = await vectors.backfill()
+        if n:
+            log.info("embedded %d chunks with %s", n, vectors.embedder.model)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log.warning("embedding backfill failed (vector search unavailable): %s", e)
 
 
 app = FastAPI(title="Tadasu", lifespan=lifespan)

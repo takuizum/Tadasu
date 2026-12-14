@@ -29,7 +29,7 @@ def setup(tmp_path: Path) -> tuple[SqliteStore, Path]:
         pdfs / "Other 2020 - Something else entirely.pdf",
         "Self-attention model reaches 41.0 BLEU on translation.",
     )
-    return SqliteStore(":memory:", embedding_dim=4), pdfs
+    return SqliteStore(":memory:"), pdfs
 
 
 def bib(year: int = 2017) -> PaperLibrary:

@@ -12,6 +12,7 @@ when the BibTeX changed. TODO: compute embeddings for chunks_vec.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import sys
 from dataclasses import dataclass, field
@@ -22,6 +23,7 @@ import pymupdf
 from app.config import get_settings
 from app.db.sqlite_store import PaperMeta, SqliteStore
 from app.services.bibtex import load_bibtex
+from app.services.embeddings import make_vector_index
 from app.services.paper_matcher import PaperLibrary
 
 log = logging.getLogger(__name__)
@@ -101,6 +103,7 @@ def index_directory(
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per embed batch is noise
     settings = get_settings()
     parser = argparse.ArgumentParser(description="Index Paperpile PDFs into SQLite")
     parser.add_argument("pdf_dir", nargs="?", type=Path, default=settings.paperpile_dir)
@@ -120,7 +123,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         log.warning("no BibTeX given (--bib / PAPERPILE_BIB): citation keys will not be set")
 
-    store = SqliteStore(settings.db_path, settings.embedding_dim)
+    store = SqliteStore(settings.db_path)
     s = index_directory(store, args.pdf_dir, library)
     log.info(
         "done: %d indexed, %d unchanged, %d relinked, %d failed",
@@ -132,7 +135,22 @@ def main(argv: list[str] | None = None) -> int:
     if s.unmatched:
         shown = ", ".join(s.unmatched[:10]) + (" …" if len(s.unmatched) > 10 else "")
         log.warning("%d PDFs matched no BibTeX entry: %s", len(s.unmatched), shown)
+
+    vectors = make_vector_index(store, settings)
+    if vectors is None:
+        log.info("EMBEDDING_MODEL not set: skipping embeddings (full-text search only)")
+        return 0
+    try:
+        n = asyncio.run(vectors.backfill(on_progress=_log_progress))
+        log.info("embedded %d chunks with %s", n, vectors.embedder.model)
+    except Exception as e:
+        # The server retries missing embeddings at startup, so this is not fatal
+        log.error("embedding failed (is Ollama running?): %s", e)
     return 0
+
+
+def _log_progress(done: int, total: int) -> None:
+    log.info("embeddings: %d / %d chunks", done, total)
 
 
 if __name__ == "__main__":

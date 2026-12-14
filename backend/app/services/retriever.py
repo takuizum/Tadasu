@@ -1,5 +1,8 @@
-"""Gather evidence for a claim from the local paper index and web/scholarly search, in parallel.
+"""Gather evidence for a claim from the local index and web/scholarly search, in parallel.
 
+Local search is hybrid: full-text (FTS5 trigram, exact wording) and, when an embedding model
+is configured and its vectors are built, vector search (meaning; also Japanese text against
+English papers). The two rankings are merged with Reciprocal Rank Fusion.
 Papers matching the claim's citation keys are searched first and listed ahead of others.
 """
 
@@ -14,6 +17,7 @@ import httpx
 from app.config import Settings
 from app.db.sqlite_store import ChunkHit, SqliteStore
 from app.schemas import Claim, Evidence
+from app.services.embeddings import VectorIndex
 
 log = logging.getLogger(__name__)
 
@@ -21,21 +25,50 @@ _CITATION_MARKUP_RE = re.compile(
     r"\[[^\]]*@[^\]]*\]"  # Pandoc [@key]
     r"|\\[a-zA-Z]*cite[a-zA-Z]*\*?(\[[^\]]*\])*\{[^}]*\}"  # LaTeX \cite{key}
 )
-_SNIPPET_CHARS = 400
+# Whole chunks (indexer.CHUNK_CHARS) go to the verifier: the matching passage is often not
+# at the start of a chunk, especially for vector hits.
+_SNIPPET_CHARS = 1200
+_RRF_K = 60  # standard Reciprocal Rank Fusion constant
 
 
 def query_text(claim: Claim) -> str:
     return _CITATION_MARKUP_RE.sub("", claim.text).strip()
 
 
+def fuse(rankings: list[list[ChunkHit]], limit: int) -> list[ChunkHit]:
+    """Reciprocal Rank Fusion: a chunk ranked high by either method, or by both, wins."""
+    scores: dict[int, float] = {}
+    hits: dict[int, ChunkHit] = {}
+    for ranking in rankings:
+        for rank, h in enumerate(ranking):
+            scores[h.chunk_id] = scores.get(h.chunk_id, 0.0) + 1.0 / (_RRF_K + rank + 1)
+            hits.setdefault(h.chunk_id, h)
+    ordered = sorted(scores, key=lambda i: scores[i], reverse=True)[:limit]
+    out = []
+    for i in ordered:
+        h = hits[i]
+        h.score = scores[i]
+        out.append(h)
+    return out
+
+
 class Retriever:
-    def __init__(self, store: SqliteStore, settings: Settings) -> None:
+    def __init__(
+        self, store: SqliteStore, settings: Settings, vectors: VectorIndex | None = None
+    ) -> None:
         self.store = store
         self.settings = settings
+        self.vectors = vectors
 
     async def retrieve(self, claim: Claim) -> list[Evidence]:
+        query_vec = None
+        if self.vectors and self.vectors.ready:
+            try:
+                query_vec = await self.vectors.embed_query(query_text(claim))
+            except Exception as e:  # embedding server down: full-text search still works
+                log.warning("query embedding failed, using full-text only: %s", e)
         local, web = await asyncio.gather(
-            asyncio.to_thread(self._search_local, claim),
+            asyncio.to_thread(self._search_local, claim, query_vec),
             self._search_web(claim),
             return_exceptions=True,
         )
@@ -49,18 +82,31 @@ class Retriever:
 
     # ---- local ----------------------------------------------------------------------------
 
-    def _search_local(self, claim: Claim) -> list[Evidence]:
+    def _ranked(self, q: str, query_vec: list[float] | None, key: str | None) -> list[ChunkHit]:
+        limit = self.settings.evidence_per_source
+        rankings = [self.store.search_fts(q, limit=limit * 2, citation_key=key)]
+        if query_vec is not None:
+            min_sim = self.settings.vector_min_similarity
+            rankings.append(
+                [
+                    h
+                    for h in self.store.search_vec(query_vec, limit=limit * 2, citation_key=key)
+                    if h.score >= min_sim
+                ]
+            )
+        return fuse(rankings, limit)
+
+    def _search_local(self, claim: Claim, query_vec: list[float] | None = None) -> list[Evidence]:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
         hits: list[ChunkHit] = []
         for key in claim.citation_keys:
-            hits.extend(self.store.search_fts(q, limit=limit, citation_key=key))
+            hits.extend(self._ranked(q, query_vec, key))
         seen = {h.chunk_id for h in hits}
-        for h in self.store.search_fts(q, limit=limit):
+        for h in self._ranked(q, query_vec, None):
             if h.chunk_id not in seen:
                 hits.append(h)
                 seen.add(h.chunk_id)
-        # TODO: merge with store.search_vec once an embedding model is configured
         return [
             Evidence(
                 source="local",
