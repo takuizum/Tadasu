@@ -14,6 +14,7 @@ asyncio.to_thread), so every public method holds `_lock`.
 from __future__ import annotations
 
 import functools
+import math
 import re
 import sqlite3
 import struct
@@ -184,9 +185,15 @@ class SqliteStore:
         if "abstract" not in cols:
             self.conn.execute("ALTER TABLE papers ADD COLUMN abstract TEXT")
         if self.vec_enabled:
+            existing_vec = self.conn.execute(
+                "SELECT sql FROM sqlite_master WHERE type='table' AND name='chunks_vec'"
+            ).fetchone()
+            expected_type = f"float[{self.embedding_dim}]"
+            if existing_vec and expected_type not in (existing_vec["sql"] or ""):
+                self.conn.execute("DROP TABLE chunks_vec")
             self.conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec "
-                f"USING vec0(embedding float[{self.embedding_dim}])"
+                f"USING vec0(embedding {expected_type})"
             )
         self.conn.commit()
 
@@ -233,8 +240,15 @@ class SqliteStore:
         self.conn.commit()
 
     @_locked
-    def upsert_paper(self, meta: PaperMeta, pages: list[tuple[int, str]]) -> int:
+    def upsert_paper(
+        self,
+        meta: PaperMeta,
+        pages: list[tuple[int, str]],
+        embeddings: list[list[float]] | None = None,
+    ) -> int:
         """Replace a paper and all its chunks. `pages` is [(page_number, chunk_text), ...]."""
+        if embeddings is not None and len(embeddings) != len(pages):
+            raise ValueError("embeddings length must match pages length")
         cur = self.conn.cursor()
         values = (
             meta.citation_key,
@@ -263,12 +277,18 @@ class SqliteStore:
                 (*values, meta.path),
             )
             paper_id = cur.lastrowid
-        for page, text in pages:
+        for idx, (page, text) in enumerate(pages):
             cur.execute(
                 "INSERT INTO chunks (paper_id, page, text) VALUES (?, ?, ?)",
                 (paper_id, page, text),
             )
-            cur.execute("INSERT INTO chunks_fts (rowid, text) VALUES (?, ?)", (cur.lastrowid, text))
+            chunk_id = cur.lastrowid
+            cur.execute("INSERT INTO chunks_fts (rowid, text) VALUES (?, ?)", (chunk_id, text))
+            if embeddings is not None and self.vec_enabled:
+                cur.execute(
+                    "INSERT INTO chunks_vec (rowid, embedding) VALUES (?, ?)",
+                    (chunk_id, _serialize_f32(embeddings[idx])),
+                )
         self.conn.commit()
         return paper_id
 
@@ -300,13 +320,34 @@ class SqliteStore:
 
     @_locked
     def set_embedding(self, chunk_id: int, embedding: list[float]) -> None:
+        self.set_embeddings([(chunk_id, embedding)])
+
+    @_locked
+    def set_embeddings(self, items: list[tuple[int, list[float]]]) -> None:
         if not self.vec_enabled:
             raise RuntimeError("sqlite-vec is not available")
-        self.conn.execute(
+        if not items:
+            return
+        self.conn.executemany(
             "INSERT OR REPLACE INTO chunks_vec (rowid, embedding) VALUES (?, ?)",
-            (chunk_id, _serialize_f32(embedding)),
+            [(cid, _serialize_f32(vec)) for cid, vec in items],
         )
         self.conn.commit()
+
+    @_locked
+    def chunks_missing_embeddings(self) -> list[tuple[int, str]]:
+        if not self.vec_enabled:
+            return []
+        rows = self.conn.execute(
+            """
+            SELECT c.id, c.text
+            FROM chunks c
+            LEFT JOIN chunks_vec v ON v.rowid = c.id
+            WHERE v.rowid IS NULL
+            ORDER BY c.id
+            """
+        )
+        return [(int(r["id"]), str(r["text"])) for r in rows]
 
     # ---- reads ----------------------------------------------------------------------------
 
@@ -443,9 +484,26 @@ class SqliteStore:
         return [_hit(r, -float(r["rank"])) for r in self.conn.execute(sql, params)]
 
     @_locked
-    def search_vec(self, embedding: list[float], limit: int = 5) -> list[ChunkHit]:
-        if not self.vec_enabled:
+    def search_vec(
+        self, embedding: list[float], limit: int = 5, citation_key: str | None = None
+    ) -> list[ChunkHit]:
+        if not self.vec_enabled or limit <= 0:
             return []
+        blob = _serialize_f32(embedding)
+        if citation_key:
+            rows = self.conn.execute(
+                f"""
+                SELECT {_HIT_COLS}, vec_distance_L2(v.embedding, ?) AS distance
+                FROM chunks c
+                JOIN papers p ON p.id = c.paper_id
+                JOIN chunks_vec v ON v.rowid = c.id
+                WHERE p.citation_key = ?
+                ORDER BY distance
+                LIMIT ?
+                """,
+                (blob, citation_key, limit),
+            )
+            return [_hit(r, -float(r["distance"])) for r in rows]
         rows = self.conn.execute(
             f"""
             SELECT {_HIT_COLS}, v.distance
@@ -455,7 +513,7 @@ class SqliteStore:
             WHERE v.embedding MATCH ? AND k = ?
             ORDER BY v.distance
             """,
-            (_serialize_f32(embedding), limit),
+            (blob, limit),
         )
         return [_hit(r, -float(r["distance"])) for r in rows]
 
@@ -499,4 +557,7 @@ def build_fts_query(text: str) -> str:
 
 
 def _serialize_f32(vec: list[float]) -> bytes:
+    norm = math.sqrt(sum(x * x for x in vec))
+    if norm > 0:
+        vec = [x / norm for x in vec]
     return struct.pack(f"{len(vec)}f", *vec)

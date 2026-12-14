@@ -14,6 +14,7 @@ import httpx
 from app.config import Settings
 from app.db.sqlite_store import ChunkHit, SqliteStore
 from app.schemas import Claim, Evidence
+from app.services.embedder import Embedder
 
 log = logging.getLogger(__name__)
 
@@ -22,6 +23,7 @@ _CITATION_MARKUP_RE = re.compile(
     r"|\\[a-zA-Z]*cite[a-zA-Z]*\*?(\[[^\]]*\])*\{[^}]*\}"  # LaTeX \cite{key}
 )
 _SNIPPET_CHARS = 800
+_RRF_K = 60
 
 
 def query_text(claim: Claim) -> str:
@@ -35,13 +37,50 @@ def _pdf_url(hit: ChunkHit) -> str | None:
     return f"{base}#page={hit.page}" if hit.page > 0 else base
 
 
+def rrf_merge(fts_hits: list[ChunkHit], vec_hits: list[ChunkHit], limit: int) -> list[ChunkHit]:
+    """Fuse lexical (FTS5) and semantic (sqlite-vec) rankings via Reciprocal Rank Fusion."""
+    if not vec_hits:
+        return fts_hits[:limit]
+    if not fts_hits:
+        return vec_hits[:limit]
+    scores: dict[int, float] = {}
+    by_id: dict[int, ChunkHit] = {}
+    for rank, h in enumerate(fts_hits, start=1):
+        scores[h.chunk_id] = scores.get(h.chunk_id, 0.0) + 1.0 / (_RRF_K + rank)
+        by_id[h.chunk_id] = h
+    for rank, h in enumerate(vec_hits, start=1):
+        scores[h.chunk_id] = scores.get(h.chunk_id, 0.0) + 1.0 / (_RRF_K + rank)
+        by_id.setdefault(h.chunk_id, h)
+    ranked = sorted(scores, key=lambda cid: scores[cid], reverse=True)[:limit]
+    return [
+        ChunkHit(
+            chunk_id=by_id[cid].chunk_id,
+            paper_id=by_id[cid].paper_id,
+            page=by_id[cid].page,
+            text=by_id[cid].text,
+            title=by_id[cid].title,
+            citation_key=by_id[cid].citation_key,
+            score=scores[cid],
+            kind=by_id[cid].kind,
+            url=by_id[cid].url,
+            path=by_id[cid].path,
+        )
+        for cid in ranked
+    ]
+
+
 class Retriever:
     def __init__(
-        self, store: SqliteStore, settings: Settings, http: httpx.AsyncClient | None = None
+        self,
+        store: SqliteStore,
+        settings: Settings,
+        http: httpx.AsyncClient | None = None,
+        embedder: Embedder | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
         self.http = http
+        self.embedder = embedder
 
     async def retrieve(self, claim: Claim) -> list[Evidence]:
         local, web = await asyncio.gather(
@@ -59,24 +98,38 @@ class Retriever:
 
     # ---- local ----------------------------------------------------------------------------
 
+    def _embed_query(self, q: str) -> list[float] | None:
+        if self.embedder is None or not self.store.vec_enabled or not q:
+            return None
+        try:
+            return self.embedder.embed_query(q)
+        except Exception as e:
+            log.warning("query embedding failed (falling back to FTS5 only): %s", e)
+            return None
+
     def _search_local(self, claim: Claim) -> list[Evidence]:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
+        q_vec = self._embed_query(q)
         hits: list[ChunkHit] = []
         seen: set[int] = set()
         for key in claim.citation_keys:
-            key_hits = self.store.search_fts(q, limit=limit, citation_key=key)
+            fts_key = self.store.search_fts(q, limit=limit, citation_key=key)
+            vec_key = self.store.search_vec(q_vec, limit=limit, citation_key=key) if q_vec else []
+            key_hits = rrf_merge(fts_key, vec_key, limit)
             if not key_hits:
                 key_hits = self.store.get_fallback_chunks(key, limit=min(2, limit))
             for h in key_hits:
                 if h.chunk_id not in seen:
                     hits.append(h)
                     seen.add(h.chunk_id)
-        for h in self.store.search_fts(q, limit=limit):
+
+        global_fts = self.store.search_fts(q, limit=limit)
+        global_vec = self.store.search_vec(q_vec, limit=limit) if q_vec else []
+        for h in rrf_merge(global_fts, global_vec, limit):
             if h.chunk_id not in seen:
                 hits.append(h)
                 seen.add(h.chunk_id)
-        # TODO: merge with store.search_vec once an embedding model is configured
         return [
             Evidence(
                 source="local",

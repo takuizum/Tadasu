@@ -15,6 +15,11 @@ dependencies = [
     "trafilatura>=2.4.0",
 ]
 
+[project.optional-dependencies]
+embed = [
+    "fastembed>=0.4",
+]
+
 [dependency-groups]
 dev = [
     "pytest>=8",

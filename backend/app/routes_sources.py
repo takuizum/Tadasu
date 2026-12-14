@@ -20,6 +20,7 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from app.db.sqlite_store import USER_SOURCE_KINDS, PaperMeta, SourceRow, SqliteStore
 from app.schemas import AddUrlRequest, SourceInfo
+from app.services.embedder import Embedder
 from app.services.sources import MAX_BYTES, ExtractedSource, SourceError, fetch_url, pdf_to_source
 
 router = APIRouter(prefix="/api/sources")
@@ -40,9 +41,26 @@ def _info(row: SourceRow) -> SourceInfo:
     )
 
 
-async def _save(store: SqliteStore, src: ExtractedSource, path: str, kind: str) -> SourceInfo:
+def _upsert_with_embeddings(
+    store: SqliteStore,
+    meta: PaperMeta,
+    pages: list[tuple[int, str]],
+    embedder: Embedder | None,
+) -> int:
+    vecs: list[list[float]] | None = None
+    if embedder is not None and store.vec_enabled and pages:
+        try:
+            vecs = embedder.embed_documents([t for _, t in pages])
+        except Exception:
+            vecs = None
+    return store.upsert_paper(meta, pages, vecs)
+
+
+async def _save(request: Request, src: ExtractedSource, path: str, kind: str) -> SourceInfo:
+    store = _store(request)
+    embedder: Embedder | None = getattr(request.app.state, "embedder", None)
     meta = PaperMeta(path=path, title=src.title, kind=kind, url=src.url, mtime=time.time())
-    paper_id = await asyncio.to_thread(store.upsert_paper, meta, src.pages)
+    paper_id = await asyncio.to_thread(_upsert_with_embeddings, store, meta, src.pages, embedder)
     row = next(r for r in store.list_sources() if r.id == paper_id)
     return _info(row)
 
@@ -66,7 +84,7 @@ async def add_url(body: AddUrlRequest, request: Request) -> SourceInfo:
     except httpx.HTTPError as e:
         raise HTTPException(status_code=502, detail=f"取得に失敗しました: {e}") from e
     assert src.url
-    return await _save(_store(request), src, src.url, "web")
+    return await _save(request, src, src.url, "web")
 
 
 @router.post("/pdf", response_model=SourceInfo)
@@ -84,7 +102,7 @@ async def upload_pdf(request: Request, filename: str = Query(...)) -> SourceInfo
     sources_dir.mkdir(parents=True, exist_ok=True)
     dest = sources_dir / f"{hashlib.sha256(data).hexdigest()[:16]}.pdf"
     dest.write_bytes(data)
-    return await _save(_store(request), src, str(dest), "pdf")
+    return await _save(request, src, str(dest), "pdf")
 
 
 @router.delete("/{source_id}", status_code=204)

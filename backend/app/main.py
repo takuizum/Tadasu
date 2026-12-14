@@ -12,7 +12,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 
 import httpx
 from fastapi import FastAPI, HTTPException
@@ -22,8 +22,10 @@ from fastapi.responses import StreamingResponse
 from app.config import get_settings
 from app.db.sqlite_store import SqliteStore
 from app.routes_papers import router as papers_router
+from app.routes_papers import watch_paperpile
 from app.routes_sources import router as sources_router
 from app.schemas import CheckJob, CheckRequest
+from app.services.embedder import make_embedder
 from app.services.pipeline import Pipeline
 from app.services.retriever import Retriever
 from app.services.verifier import Verifier
@@ -37,18 +39,33 @@ MAX_PENDING_JOBS = 32
 async def lifespan(app: FastAPI):
     settings = get_settings()
     store = SqliteStore(settings.db_path, settings.embedding_dim)
+    embedder = make_embedder(settings)
     app.state.settings = settings
     app.state.store = store
+    app.state.embedder = embedder
     app.state.http = httpx.AsyncClient(timeout=30)  # fetching web sources, BibTeX URLs & search
     app.state.paperpile_sync_lock = asyncio.Lock()
     app.state.paperpile_last_synced_at = None
     app.state.paperpile_last_sync = None
     app.state.pipeline = Pipeline(
-        Retriever(store, settings, app.state.http),
+        Retriever(store, settings, app.state.http, embedder),
         Verifier(settings, store=store),
         settings.max_concurrent_claims,
     )
+    stop_watch = asyncio.Event()
+    watch_task: asyncio.Task[None] | None = None
+    if settings.paperpile_auto_sync and (
+        settings.paperpile_dir or settings.paperpile_bib or settings.paperpile_bib_url
+    ):
+        watch_task = asyncio.create_task(watch_paperpile(app.state, stop_watch))
     yield
+    if watch_task is not None:
+        stop_watch.set()
+        watch_task.cancel()
+        with suppress(asyncio.CancelledError):
+            await watch_task
+    if hasattr(embedder, "client") and hasattr(embedder.client, "close"):
+        embedder.client.close()
     await app.state.http.aclose()
     store.close()
 

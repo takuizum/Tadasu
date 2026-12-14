@@ -18,6 +18,11 @@ class Settings(BaseSettings):
     # Paperpile BibTeX export: local .bib file or Paperpile's auto-updating BibTeX URL
     paperpile_bib: Path | None = None
     paperpile_bib_url: str | None = None
+    # Watch PAPERPILE_DIR / PAPERPILE_BIB in the background and auto-index changes
+    paperpile_auto_sync: bool = False
+    # Vector embeddings for sqlite-vec hybrid search ("none" = FTS5 only)
+    embedding_provider: Literal["none", "ollama", "fastembed"] = "none"
+    embedding_model: str | None = None
     embedding_dim: int = 768
     # Where uploaded PDFs are kept (web pages are stored only as text in the DB)
     sources_dir: Path = Path("data/sources")

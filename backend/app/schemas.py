@@ -89,12 +89,14 @@ class PaperpileSyncStats(BaseModel):
     relinked: int
     bib_indexed: int
     removed: int
+    embedded: int = 0
     failed: int
     unmatched: list[str] = Field(default_factory=list)
 
 
 class PaperpileStatus(BaseModel):
     configured: bool
+    auto_sync: bool = False
     pdf_dir: str | None = None
     bib_source: str | None = None
     total_papers: int

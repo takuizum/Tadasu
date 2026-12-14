@@ -79,12 +79,14 @@ export interface PaperpileSyncStats {
   relinked: number;
   bib_indexed: number;
   removed: number;
+  embedded: number;
   failed: number;
   unmatched: string[];
 }
 
 export interface PaperpileStatus {
   configured: boolean;
+  auto_sync: boolean;
   pdf_dir: string | null;
   bib_source: string | null;
   total_papers: number;

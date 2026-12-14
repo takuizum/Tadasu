@@ -10,6 +10,9 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("SOURCES_DIR", str(tmp_path / "sources"))
     monkeypatch.setenv("SEARCH_PROVIDER", "none")
     monkeypatch.setenv("STRICT_LLM_MODEL", "")  # never call a real LLM from tests
+    monkeypatch.setenv("LIGHT_LLM_MODEL", "")
+    monkeypatch.setenv("EMBEDDING_PROVIDER", "none")
+    monkeypatch.setenv("PAPERPILE_AUTO_SYNC", "false")
     get_settings.cache_clear()
     from app.main import app
 

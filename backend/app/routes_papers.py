@@ -9,8 +9,10 @@ GET  /api/papers/{paper_id}/pdf → application/pdf (inline, supports #page=N in
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from pathlib import Path
+from typing import Any
 from urllib.parse import urlparse
 
 import httpx
@@ -21,9 +23,11 @@ from app.config import Settings
 from app.db.sqlite_store import SqliteStore
 from app.schemas import CitationCandidate, PaperpileStatus, PaperpileSyncStats
 from app.services.bibtex import BibEntry, load_bibtex, parse_bibtex
-from app.services.indexer import index_directory
+from app.services.embedder import Embedder
+from app.services.indexer import IndexStats, index_directory
 from app.services.paper_matcher import PaperLibrary
 
+log = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/papers")
 
 
@@ -45,6 +49,7 @@ def _build_status(request: Request) -> PaperpileStatus:
     )
     return PaperpileStatus(
         configured=configured,
+        auto_sync=bool(configured and settings.paperpile_auto_sync),
         pdf_dir=str(settings.paperpile_dir) if settings.paperpile_dir else None,
         bib_source=_bib_label(settings),
         total_papers=counts.total_papers,
@@ -108,10 +113,97 @@ async def list_citations(request: Request) -> list[CitationCandidate]:
     ]
 
 
+async def run_paperpile_sync(app_state: Any) -> IndexStats:
+    """Execute one serialized Paperpile sync pass against `app.state`."""
+    settings: Settings = app_state.settings
+    store: SqliteStore = app_state.store
+    embedder: Embedder | None = getattr(app_state, "embedder", None)
+    lock: asyncio.Lock = app_state.paperpile_sync_lock
+
+    async with lock:
+        entries = await _load_bib_entries(settings, app_state.http)
+        library = PaperLibrary(entries) if entries is not None else None
+        stats = await asyncio.to_thread(
+            index_directory, store, settings.paperpile_dir, library, embedder
+        )
+        app_state.paperpile_last_synced_at = time.time()
+        app_state.paperpile_last_sync = PaperpileSyncStats(
+            indexed=stats.indexed,
+            unchanged=stats.unchanged,
+            relinked=stats.relinked,
+            bib_indexed=stats.bib_indexed,
+            removed=stats.removed,
+            embedded=stats.embedded,
+            failed=stats.failed,
+            unmatched=stats.unmatched,
+        )
+        return stats
+
+
+def _is_relevant_fs_change(changed_path: str, bib_path: Path | None) -> bool:
+    p = Path(changed_path)
+    if p.suffix.lower() == ".pdf":
+        return True
+    if bib_path is not None and p.resolve() == bib_path.resolve():
+        return True
+    return False
+
+
+async def watch_paperpile(app_state: Any, stop_event: asyncio.Event) -> None:
+    """Background task: initial sync on startup, then watch PAPERPILE_DIR / PAPERPILE_BIB."""
+    settings: Settings = app_state.settings
+    try:
+        s = await run_paperpile_sync(app_state)
+        log.info(
+            "auto-sync initial pass: %d indexed, %d relinked, %d bib-only, %d removed",
+            s.indexed,
+            s.relinked,
+            s.bib_indexed,
+            s.removed,
+        )
+    except Exception as e:
+        log.warning("auto-sync initial pass failed: %s", e)
+
+    watch_roots: list[Path] = []
+    if settings.paperpile_dir and settings.paperpile_dir.is_dir():
+        watch_roots.append(settings.paperpile_dir)
+    bib_file = (
+        settings.paperpile_bib
+        if settings.paperpile_bib and settings.paperpile_bib.is_file()
+        else None
+    )
+    if bib_file is not None:
+        watch_roots.append(bib_file)
+    if not watch_roots:
+        return
+
+    try:
+        from watchfiles import awatch
+    except ImportError:
+        log.warning("watchfiles is not installed; continuous Paperpile watching is disabled")
+        return
+
+    async for changes in awatch(*watch_roots, stop_event=stop_event, debounce=1500, step=350):
+        if stop_event.is_set():
+            break
+        if not any(_is_relevant_fs_change(path_str, bib_file) for _, path_str in changes):
+            continue
+        try:
+            s = await run_paperpile_sync(app_state)
+            log.info(
+                "auto-sync updated: %d indexed, %d relinked, %d bib-only, %d removed",
+                s.indexed,
+                s.relinked,
+                s.bib_indexed,
+                s.removed,
+            )
+        except Exception as e:
+            log.warning("auto-sync pass failed: %s", e)
+
+
 @router.post("/sync", response_model=PaperpileStatus)
 async def sync_paperpile(request: Request) -> PaperpileStatus:
     settings: Settings = request.app.state.settings
-    store: SqliteStore = request.app.state.store
     if not (settings.paperpile_dir or settings.paperpile_bib or settings.paperpile_bib_url):
         raise HTTPException(
             status_code=422,
@@ -122,22 +214,7 @@ async def sync_paperpile(request: Request) -> PaperpileStatus:
             status_code=422,
             detail=f"Paperpileフォルダが見つかりません: {settings.paperpile_dir}",
         )
-
-    lock: asyncio.Lock = request.app.state.paperpile_sync_lock
-    async with lock:
-        entries = await _load_bib_entries(settings, request.app.state.http)
-        library = PaperLibrary(entries) if entries is not None else None
-        stats = await asyncio.to_thread(index_directory, store, settings.paperpile_dir, library)
-        request.app.state.paperpile_last_synced_at = time.time()
-        request.app.state.paperpile_last_sync = PaperpileSyncStats(
-            indexed=stats.indexed,
-            unchanged=stats.unchanged,
-            relinked=stats.relinked,
-            bib_indexed=stats.bib_indexed,
-            removed=stats.removed,
-            failed=stats.failed,
-            unmatched=stats.unmatched,
-        )
+    await run_paperpile_sync(request.app.state)
     return _build_status(request)
 
 

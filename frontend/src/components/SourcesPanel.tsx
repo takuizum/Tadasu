@@ -91,7 +91,14 @@ export function SourcesPanel({ onChanged }: Props) {
       {paperpile && (
         <section className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
-            <div className="font-medium text-slate-800">📚 Paperpile ライブラリ</div>
+            <div className="flex items-center gap-1.5 font-medium text-slate-800">
+              <span>📚 Paperpile ライブラリ</span>
+              {paperpile.auto_sync && (
+                <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                  自動同期ON
+                </span>
+              )}
+            </div>
             {paperpile.configured && (
               <button
                 type="button"
