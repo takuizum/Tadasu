@@ -1,9 +1,11 @@
 import { markdown } from "@codemirror/lang-markdown";
 import { EditorState, StateEffect, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, hoverTooltip } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { styleOf } from "../lib/confidence";
 import type { PlacedResult } from "../types/factcheck";
+import { renderClaimTooltip } from "./claimTooltip";
 
 export interface EditorHandle {
   /** Replace [from, to) only if it still contains `expected`. Returns false if stale. */
@@ -40,12 +42,30 @@ function buildDecorations(results: PlacedResult[], activeId: string | null): Dec
     .filter((r) => r.to > r.from)
     .map((r) =>
       Decoration.mark({
-        class: `fc-${r.status}${r.claim.id === activeId ? " fc-active" : ""}`,
-        attributes: { title: r.rationale },
+        class: `${styleOf(r.probability).editorClass}${r.claim.id === activeId ? " fc-active" : ""}`,
+        result: r, // read back by the hover tooltip
       }).range(r.from, r.to),
     );
   return Decoration.set(ranges, true);
 }
+
+// Hover card: find the highlight under the pointer in the (edit-mapped) decorations, so the
+// card follows the text even before the next check recomputes positions.
+const claimHover = hoverTooltip(
+  (view, pos, side) => {
+    let found: { from: number; to: number; result: PlacedResult } | null = null;
+    view.state.field(decorationField).between(pos, pos, (from, to, value) => {
+      if ((from < pos || (from === pos && side > 0)) && (to > pos || (to === pos && side < 0))) {
+        found = { from, to, result: value.spec.result as PlacedResult };
+        return false;
+      }
+    });
+    if (!found) return null;
+    const { from, to, result } = found;
+    return { pos: from, end: to, above: true, create: () => ({ dom: renderClaimTooltip(result) }) };
+  },
+  { hoverTime: 250 },
+);
 
 export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
   { initialDoc, results, sourceDoc, activeId, onChange, onCursor },
@@ -66,6 +86,7 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
           markdown(),
           EditorView.lineWrapping,
           decorationField,
+          claimHover,
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               let inserted = "";

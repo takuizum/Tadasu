@@ -1,13 +1,6 @@
-import type { PlacedResult, VerificationStatus } from "../types/factcheck";
-
-const STATUS_LABEL: Record<VerificationStatus, { label: string; className: string }> = {
-  supported: { label: "裏付けあり", className: "bg-green-100 text-green-800" },
-  partially_supported: { label: "一部裏付け", className: "bg-yellow-100 text-yellow-800" },
-  contradicted: { label: "矛盾", className: "bg-red-100 text-red-800" },
-  unverified: { label: "未確認", className: "bg-slate-100 text-slate-700" },
-};
-
-const PRIORITY_LABEL = ["修正不要", "軽微", "推奨", "強く推奨"];
+import { formatProbability, styleOf } from "../lib/confidence";
+import { PRIORITY_LABEL, STATUS_LABEL } from "../lib/labels";
+import type { PlacedResult } from "../types/factcheck";
 
 interface Props {
   results: PlacedResult[];
@@ -36,7 +29,11 @@ export function InspectorPane({ results, activeId, onSelect, onApply }: Props) {
               <span className={`rounded px-2 py-0.5 text-xs font-medium ${status.className}`}>
                 {status.label}
               </span>
-              <span className="text-xs text-slate-500">
+              <span className={`rounded px-2 py-0.5 text-xs ${styleOf(r.probability).badgeClass}`}>
+                {styleOf(r.probability).label}
+                {r.probability !== null && ` ${formatProbability(r.probability)}`}
+              </span>
+              <span className="ml-auto text-xs text-slate-500">
                 書き直し: {PRIORITY_LABEL[r.rewrite_priority] ?? r.rewrite_priority}
               </span>
             </div>

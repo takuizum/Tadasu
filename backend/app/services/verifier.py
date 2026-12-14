@@ -29,8 +29,12 @@ class VerdictOutput(BaseModel):
     """
 
     status: Literal["supported", "partially_supported", "contradicted", "unverified"]
-    rewrite_priority: int = Field(ge=0, le=3)
     rationale: str
+    # After the rationale on purpose: the model reasons first, then commits to a number
+    probability: float = Field(
+        ge=0, le=1, description="Probability (0-1) that the claim is true, given the evidence"
+    )
+    rewrite_priority: int = Field(ge=0, le=3)
     supporting_evidence: list[int] = Field(
         description="1-based numbers of the evidence items relied on"
     )
@@ -47,6 +51,14 @@ SYSTEM_PROMPT = """\
 - partially_supported: 一部のみ支持される、または数値・範囲・条件・因果の強さが根拠とずれている
 - contradicted: 根拠が主張と矛盾している
 - unverified: 根拠が主張と無関係、または根拠から判断できない
+
+主張が正しい確率（probability、0〜1）: 根拠から見て主張が正しいと思われる確率。目安:
+- 0.9 以上: 根拠が主張とほぼ同じ内容をはっきり述べている
+- 0.7〜0.9: 根拠から強く支持されるが、表現・条件・範囲に小さな差がある
+- 0.4〜0.6: 一部だけ支持される、または根拠が間接的
+- 0.1〜0.4: 根拠と食い違う点がある
+- 0.1 未満: 根拠と明確に矛盾する
+unverified の場合は 0.5 とする。
 
 書き直し推奨度（rewrite_priority）:
 - 0: 修正不要
@@ -112,6 +124,25 @@ _CITATION_GROUP_RE = re.compile(
 )
 
 
+# probability must agree with status; the LLM's number is clamped into these ranges.
+# Thresholds match the 4 display levels (frontend lib/confidence.ts: 0.8 / 0.6 / 0.4).
+PROBABILITY_RANGE: dict[str, tuple[float, float]] = {
+    "supported": (0.6, 0.99),
+    # Capped below level 2 ("おおむね確か"): a claim with a wrong part (e.g. a wrong number in
+    # an otherwise correct sentence) must not be highlighted as nearly correct.
+    "partially_supported": (0.3, 0.59),
+    "contradicted": (0.01, 0.4),
+}
+
+
+def consistent_probability(status: str, probability: float) -> float | None:
+    """None for unverified: "no idea" must not be shown as a 50% estimate."""
+    if status not in PROBABILITY_RANGE:
+        return None
+    lo, hi = PROBABILITY_RANGE[status]
+    return round(min(max(probability, lo), hi), 2)
+
+
 class Verifier:
     def __init__(self, settings: Settings, llm: StructuredLLM | None = None) -> None:
         self.settings = settings
@@ -173,6 +204,7 @@ class Verifier:
             status=VerificationStatus(verdict.status),
             rewrite_priority=verdict.rewrite_priority,
             rationale=verdict.rationale.strip(),
+            probability=consistent_probability(verdict.status, verdict.probability),
             evidence=ordered,
             suggestion=suggestion,
         )

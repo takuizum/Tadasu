@@ -57,6 +57,9 @@ class VerificationResult(BaseModel):
     # 0 = no change needed … 3 = rewrite strongly recommended
     rewrite_priority: int = Field(ge=0, le=3)
     rationale: str
+    # Estimated probability (0-1) that the claim is true given the evidence.
+    # None when it could not be judged (unverified, no evidence, no LLM).
+    probability: float | None = Field(default=None, ge=0, le=1)
     evidence: list[Evidence] = Field(default_factory=list)
     suggestion: str | None = None
 

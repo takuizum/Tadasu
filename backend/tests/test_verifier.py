@@ -39,6 +39,7 @@ def test_maps_verdict_and_orders_supporting_evidence_first():
             "status": "contradicted",
             "rewrite_priority": 3,
             "rationale": " 沸点は100度 [2] ",
+            "probability": 0.95,
             "supporting_evidence": [2, 2, 9],
             "suggestion": "水は1気圧で100度で沸騰する [@a2020]。",
         }
@@ -54,6 +55,7 @@ def test_drops_suggestion_when_no_rewrite_needed_or_unchanged():
     base = {
         "status": "supported",
         "rationale": "ok",
+        "probability": 0.9,
         "suggestion": "別の文",
         "supporting_evidence": [],
     }
@@ -91,7 +93,7 @@ def test_verdict_schema_is_flat():
 
 
 def test_drops_arrow_style_or_unchanged_suggestion():
-    base = {"status": "contradicted", "rewrite_priority": 3, "rationale": "x"}
+    base = {"status": "contradicted", "rewrite_priority": 3, "rationale": "x", "probability": 0.1}
     base["supporting_evidence"] = [2]
     good = "水は100度で沸騰する [@a2020]。"
     assert run(Verifier(Settings(), FakeLLM({**base, "suggestion": good}))).suggestion == good
@@ -109,3 +111,25 @@ def test_clean_suggestion_strips_only_invented_citations():
     assert clean_suggestion("It is 28.4 BLEU. [@1]", CLAIM) == "It is 28.4 BLEU."
     assert clean_suggestion(r"水は100度 \cite{x}。", CLAIM) == "水は100度。"
     assert clean_suggestion("  ", CLAIM) is None
+
+
+def test_probability_is_clamped_to_status_and_none_when_unverified():
+    def verdict(status, prob):
+        return {
+            "status": status,
+            "rationale": "r",
+            "probability": prob,
+            "rewrite_priority": 1,
+            "supporting_evidence": [],
+            "suggestion": None,
+        }
+
+    def prob(status, p):
+        return run(Verifier(Settings(), FakeLLM(verdict(status, p)))).probability
+
+    # contradicted at 0.95 is clamped down (the model wrote a number inconsistent with its verdict)
+    assert prob("contradicted", 0.95) == 0.4
+    assert prob("supported", 0.2) == 0.6 and prob("supported", 0.93) == 0.93
+    assert prob("partially_supported", 1.0) == 0.59  # never shown as "おおむね確か"
+    assert prob("unverified", 0.5) is None
+    assert run(Verifier(Settings(), FakeLLM()), evidence=[]).probability is None

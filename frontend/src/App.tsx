@@ -93,8 +93,7 @@ export default function App() {
       <StatusBar
         status={status}
         error={error}
-        total={results.length}
-        flagged={results.filter((r) => r.rewrite_priority >= 2).length}
+        probabilities={results.map((r) => r.probability)}
         scope={scope}
         onScopeChange={setScope}
       />

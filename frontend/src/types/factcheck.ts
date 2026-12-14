@@ -44,6 +44,8 @@ export interface VerificationResult {
   /** 0 = no change needed … 3 = rewrite strongly recommended */
   rewrite_priority: number;
   rationale: string;
+  /** Probability (0-1) the claim is true given the evidence; null = not judged. */
+  probability: number | null;
   evidence: Evidence[];
   suggestion: string | null;
 }

@@ -1,0 +1,51 @@
+/**
+ * Four display levels for "how likely is this claim true".
+ * Thresholds match backend verifier.PROBABILITY_RANGE (supported ≥ 0.6, contradicted ≤ 0.4).
+ * null probability (no evidence / could not judge) is its own state, never a level:
+ * showing it as ~50% would read as "coin flip" rather than "unknown".
+ */
+
+export type Level = 1 | 2 | 3 | 4;
+
+export interface LevelStyle {
+  label: string;
+  /** Lower bound of the probability range (inclusive) */
+  min: number;
+  /** Editor highlight class (index.css) */
+  editorClass: string;
+  /** Tailwind classes for badges/chips */
+  badgeClass: string;
+  /** Tailwind class for the probability bar (written out in full so Tailwind generates it) */
+  barClass: string;
+}
+
+export const LEVELS: Record<Level, LevelStyle> = {
+  1: { label: "確からしい", min: 0.8, editorClass: "fc-level-1", badgeClass: "bg-emerald-100 text-emerald-800", barClass: "bg-emerald-400" },
+  2: { label: "おおむね確か", min: 0.6, editorClass: "fc-level-2", badgeClass: "bg-lime-100 text-lime-800", barClass: "bg-lime-400" },
+  3: { label: "不確か", min: 0.4, editorClass: "fc-level-3", badgeClass: "bg-amber-100 text-amber-800", barClass: "bg-amber-400" },
+  4: { label: "疑わしい", min: 0, editorClass: "fc-level-4", badgeClass: "bg-red-100 text-red-800", barClass: "bg-red-400" },
+};
+
+export const UNRATED = {
+  label: "未評価",
+  editorClass: "fc-unrated",
+  badgeClass: "bg-slate-100 text-slate-600",
+  barClass: "bg-slate-300",
+};
+
+export function levelOf(probability: number | null): Level | null {
+  if (probability === null || Number.isNaN(probability)) return null;
+  for (const level of [1, 2, 3, 4] as const) {
+    if (probability >= LEVELS[level].min) return level;
+  }
+  return 4;
+}
+
+export function styleOf(probability: number | null): Omit<LevelStyle, "min"> {
+  const level = levelOf(probability);
+  return level === null ? UNRATED : LEVELS[level];
+}
+
+export function formatProbability(probability: number | null): string {
+  return probability === null ? "—" : `${Math.round(probability * 100)}%`;
+}

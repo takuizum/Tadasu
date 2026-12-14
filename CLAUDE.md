@@ -44,6 +44,7 @@ npm run build
 6. **配置と表示**: 結果の位置は「段落ハッシュ＋段落内オフセット」。フロントは現在の段落一覧から絶対位置を再計算する（`ResultCache.place`）。`EditorPane` は結果の計算元テキスト（`sourceDoc`）が現在の本文と完全一致するときだけデコレーションを差し替え、それ以外は既存デコレーションを編集に追従（map）させる。修正案の適用も対象範囲の本文が主張テキストと一致する場合のみ行う。
 
 7. **LLM照合**（`services/verifier.py` + `services/llm.py`）: 主張・段落の文脈・番号付き根拠を渡し、`VerdictOutput` を構造化出力で受け取る。Anthropic は強制ツール呼び出し（`tool_choice`）、Ollama は `/api/chat` の `format` に JSON Schema を渡す。根拠ゼロなら LLM を呼ばない。LLM の失敗はその主張だけ `unverified` にしてストリームは続ける。修正案は `clean_suggestion` で後処理する（元の文にない引用キーの除去、「旧 → 新」形式の破棄）。
+8. **確からしさの表示**: `VerificationResult.probability`（0〜1、判定不能なら null）を `frontend/src/lib/confidence.ts` が4段階（0.8 / 0.6 / 0.4 区切り）に分ける。エディタは段階ごとの背景色（`index.css` の `fc-level-N` / `fc-unrated`）で塗り、`EditorPane` の `hoverTooltip` が `claimTooltip.ts` のカードを出す。ホバーは装飾（`decorationField`）の `spec.result` から結果を引くので、本文を編集して位置がずれた後もカードが文に追従する。
 
 **ユーザー追加資料**（`routes_sources.py` + `services/sources.py`）: 「資料」タブから URL 追加・PDF アップロード・削除ができる。どれも Paperpile の論文と同じ `papers` テーブルに入り、`kind` 列で区別する（`paperpile` / `pdf` / `web`）。Web ページは trafilatura で本文だけ抽出し（文字コードは自動判定させるため bytes のまま渡す）、ページ番号のない資料のチャンクは `page=0`。アップロード PDF は内容の SHA-256 をファイル名にして `SOURCES_DIR` に保存するので、同じファイルの再アップロードは同じ行を更新する。資料が変わるとフロントは `recheckAll` でキャッシュを捨てて全文を再検証する。API から削除できるのは `pdf` / `web` だけで、Paperpile の論文はインデクサが管理する。
 
@@ -56,6 +57,8 @@ npm run build
 - **全文検索は trigram トークナイザ**: 日本語に単語境界がないため。クエリは `build_fts_query` で 3 文字以上の引用符付き部分文字列の OR に変換する（長いトークンは 4 文字ずつ分割）。FTS5 に生テキストを直接渡さない。
 - **SQLite 接続は共有・ロック必須**: API（イベントループ）と検索（`asyncio.to_thread` のワーカー）が同じ接続を使うため、`SqliteStore` の公開メソッドはすべて `@_locked` を付ける。スキーマ変更は `_init_schema` に既存DB向けの `ALTER TABLE` も書く。
 - **チャンクIDの共有**: `chunks.id` = `chunks_fts.rowid` = `chunks_vec.rowid`。論文の再インデックス時は `upsert_paper` が3テーブルから古いチャンクを削除する。
+- **確率は判定と整合させる**: `verifier.PROBABILITY_RANGE` で判定ごとに範囲を制限する（supported ≥0.6、partially ≤0.59、contradicted ≤0.4）。この境界は `confidence.ts` の段階の区切りと対応しているので、片方を変えたらもう片方も見直す。`unverified` は必ず null（50% と表示しない）。`VerdictOutput` では、理由を書かせてから確率を答えさせるため、`probability` を `rationale` の後に置いている。
+- **ホバーカードは textContent だけで作る**: 理由・根拠・タイトルは LLM や Web ページ由来なので、`claimTooltip.ts` で innerHTML を使わない。Tailwind のクラス名は文字列の加工で作らず、ソース中にそのまま書く（加工して作ったクラス名は生成されない）。
 - **LLM 出力スキーマはフラットに、全フィールド必須に**: `VerdictOutput` は `$defs` を生まないよう Enum ではなく `Literal` を使い、デフォルト値を持たせない。小型モデル（qwen3:4b で確認）は任意フィールドを黙って省略し、修正案が一切返らなくなる。
 - **LLM が勝手な引用を足す前提で扱う**: 小型モデルは `[@1]` `[@key]` のような存在しない引用を付けがち。修正案をエディタに適用する前に必ず `clean_suggestion` を通す。
 - **テストは実 LLM を呼ばない**: `conftest.py` で `STRICT_LLM_MODEL=""` にしている。verifier のテストは `FakeLLM` を、クライアントのテストは `MockTransport` を使う（Anthropic SDK は `httpx` ではなく `httpx2` を使うので、そちらの `MockTransport` が必要）。FakeLLM に渡す辞書が `VerdictOutput` の検証に落ちると例外経路に入り、別の理由でテストが通ってしまうため、`status` も併せて確認する。
