@@ -55,10 +55,14 @@ LLM は与えられた根拠だけで判定するよう指示しています。�
 ## 論文PDFのインデックス作成
 
 ```bash
-cd backend && uv run python -m app.services.indexer "/path/to/Paperpile/All Papers"
+cd backend && uv run python -m app.services.indexer "/path/to/Paperpile" --bib /path/to/paperpile.bib
 ```
 
-`PAPERPILE_DIR` を設定していれば引数は省略できます。更新日時が変わっていないPDFはスキップされます。
+`PAPERPILE_DIR` / `PAPERPILE_BIB` を設定していれば引数は省略できます。
+
+- `--bib` には Paperpile から BibTeX 形式でエクスポートしたライブラリを指定します。各PDFに引用キー・タイトル・著者・年が付き、本文中の `[@key]` や `\cite{key}` で引用された論文が優先して参照されるようになります。BibTeX なしでも動きますが、引用キーによる優先参照は効きません。
+- PDF と BibTeX の対応付けは、`file` フィールドがあればそれを使い、なければ Paperpile のファイル名（`著者 年 - タイトル.pdf`、長いタイトルは途中で切れる）とタイトルを照合します。候補が複数あって決められない場合は対応付けしません。対応付けできなかったPDFは実行後に一覧表示されます。
+- 更新日時が変わっていないPDFは再解析しません（BibTeX 側の変更は反映されます）。
 
 ## テスト
 
@@ -74,4 +78,3 @@ cd frontend && npm test
 
 - LLM による主張抽出（`claim_extractor.py`）
 - 埋め込みモデルによるベクトル検索（`sqlite_store.search_vec` は実装済み、埋め込み生成が未実装）
-- Paperpile の BibTeX エクスポートから PDF ↔ 引用キー・著者・年の対応付け

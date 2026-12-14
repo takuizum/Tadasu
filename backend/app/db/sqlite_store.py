@@ -90,9 +90,20 @@ class SqliteStore:
 
     # ---- writes ---------------------------------------------------------------------------
 
-    def paper_mtime(self, path: str) -> float | None:
-        row = self.conn.execute("SELECT mtime FROM papers WHERE path = ?", (path,)).fetchone()
-        return row["mtime"] if row else None
+    def get_paper(self, path: str) -> PaperMeta | None:
+        row = self.conn.execute(
+            "SELECT path, title, citation_key, authors, year, mtime FROM papers WHERE path = ?",
+            (path,),
+        ).fetchone()
+        return PaperMeta(**dict(row)) if row else None
+
+    def update_paper_meta(self, meta: PaperMeta) -> None:
+        """Update bibliographic fields only (PDF unchanged, so chunks are kept)."""
+        self.conn.execute(
+            "UPDATE papers SET citation_key=?, title=?, authors=?, year=? WHERE path=?",
+            (meta.citation_key, meta.title, meta.authors, meta.year, meta.path),
+        )
+        self.conn.commit()
 
     def upsert_paper(self, meta: PaperMeta, pages: list[tuple[int, str]]) -> int:
         """Replace a paper and all its chunks. `pages` is [(page_number, chunk_text), ...]."""

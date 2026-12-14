@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 執筆中の文章（Markdown / LaTeX / プレーンテキスト）をリアルタイムにファクトチェックし、「真偽・裏付けステータス」と「書き直し推奨度」を可視化するローカル完結型Webアプリ。
 Paperpileで管理しているローカル論文PDF（Google Drive同期フォルダ等）およびWeb/学術検索API（Tavily / Semantic Scholar）を根拠ソースとして照合する。
 
-**現状:** 主張抽出はヒューリスティック（文分割＋フィルタ）。`verifier.py` は `STRICT_LLM_MODEL` 設定時に LLM で照合し、未設定なら `unverified` を返す。ベクトル検索は `sqlite_store.search_vec` まで実装済みだが埋め込み生成は未実装。インデクサは引用キーを解決せず、PDFファイル名をタイトルにしている。
+**現状:** 主張抽出はヒューリスティック（文分割＋フィルタ）。`verifier.py` は `STRICT_LLM_MODEL` 設定時に LLM で照合し、未設定なら `unverified` を返す。ベクトル検索は `sqlite_store.search_vec` まで実装済みだが埋め込み生成は未実装。
 
 ## コマンド
 
@@ -19,7 +19,7 @@ uv run uvicorn app.main:app --reload --port 8000       # 開発サーバ
 uv run pytest                                          # 全テスト
 uv run pytest tests/test_api.py::test_job_is_consumed_once   # 単一テスト
 uv run ruff check . && uv run ruff format .            # Lint / 整形
-uv run python -m app.services.indexer [PDF_DIR]        # 論文PDFのインデックス作成
+uv run python -m app.services.indexer [PDF_DIR] [--bib paperpile.bib]   # 論文PDFのインデックス作成
 ```
 
 Frontend（`frontend/` で実行）:
@@ -45,7 +45,7 @@ npm run build
 
 7. **LLM照合**（`services/verifier.py` + `services/llm.py`）: 主張・段落の文脈・番号付き根拠を渡し、`VerdictOutput` を構造化出力で受け取る。Anthropic は強制ツール呼び出し（`tool_choice`）、Ollama は `/api/chat` の `format` に JSON Schema を渡す。根拠ゼロなら LLM を呼ばない。LLM の失敗はその主張だけ `unverified` にしてストリームは続ける。修正案は `clean_suggestion` で後処理する（元の文にない引用キーの除去、「旧 → 新」形式の破棄）。
 
-`indexer.py` はリクエスト経路と独立したCLIバッチで、PDFをページ単位で約1200字チャンクに分割して格納する。
+`indexer.py` はリクエスト経路と独立したCLIバッチで、PDFをページ単位で約1200字チャンクに分割して格納する。Paperpile の BibTeX（`bibtex.py` で読む）があれば `paper_matcher.py` で各PDFを引用キーに対応付ける。実際の Paperpile エクスポートには `file` フィールドがないため、主な経路は「ファイル名 `著者 年 - タイトル.pdf` のタイトル部分 ↔ BibTeX の title」の正規化一致・前方一致（長いタイトルは途中で切れる）。ファイル名ではタイトル中の `:` が ` - ` に置き換わり、著者がいない論文は先頭が `切れたタイトル...` になる。PDF が未変更でも BibTeX が変わっていれば書誌情報だけ更新する（`update_paper_meta`）。
 
 ### 守るべき不変条件
 - **型の同期**: `backend/app/schemas.py`（Pydantic）と `frontend/src/types/factcheck.ts` は同一スキーマ。片方を変えたら必ずもう片方も更新する。LLM の構造化出力スキーマもこの Pydantic モデルから生成する（`verifier.VerdictOutput`）。
@@ -54,6 +54,7 @@ npm run build
 - **LLM 出力スキーマはフラットに、全フィールド必須に**: `VerdictOutput` は `$defs` を生まないよう Enum ではなく `Literal` を使い、デフォルト値を持たせない。小型モデル（qwen3:4b で確認）は任意フィールドを黙って省略し、修正案が一切返らなくなる。
 - **LLM が勝手な引用を足す前提で扱う**: 小型モデルは `[@1]` `[@key]` のような存在しない引用を付けがち。修正案をエディタに適用する前に必ず `clean_suggestion` を通す。
 - **テストは実 LLM を呼ばない**: `conftest.py` で `STRICT_LLM_MODEL=""` にしている。verifier のテストは `FakeLLM` を、クライアントのテストは `MockTransport` を使う（Anthropic SDK は `httpx` ではなく `httpx2` を使うので、そちらの `MockTransport` が必要）。FakeLLM に渡す辞書が `VerdictOutput` の検証に落ちると例外経路に入り、別の理由でテストが通ってしまうため、`status` も併せて確認する。
+- **曖昧なら対応付けない**: `PaperLibrary.match` は候補が一意に決まらなければ `None` を返す。誤った引用キーが付くと、verifier が別の論文を「著者が引用した文献」として信頼してしまうため、取りこぼしより誤対応のほうが害が大きい。
 - **プロバイダ切替は `config.py` 経由**: 検索プロバイダ・LLM・APIキーは `Settings` から読む。サービス層にハードコードしない。
 - **ローカル完結**: 論文本文とインデックスはローカル SQLite のみ。外部に出るのは検索クエリと LLM 呼び出しだけ。
 

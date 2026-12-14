@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     # Local paper index
     db_path: Path = Path("data/tadasu.sqlite3")
     paperpile_dir: Path | None = None
+    # Paperpile BibTeX export: maps PDFs to citation keys, authors and years
+    paperpile_bib: Path | None = None
     embedding_dim: int = 768
 
     # External search: "none" disables web search entirely
