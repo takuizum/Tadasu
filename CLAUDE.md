@@ -1,0 +1,58 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+ドキュメント・コメント・UI文言は基本的に日本語で書く（コード中の識別子・docstringは英語可）。
+
+## プロジェクト概要
+執筆中の文章（Markdown / LaTeX / プレーンテキスト）をリアルタイムにファクトチェックし、「真偽・裏付けステータス」と「書き直し推奨度」を可視化するローカル完結型Webアプリ。
+Paperpileで管理しているローカル論文PDF（Google Drive同期フォルダ等）およびWeb/学術検索API（Tavily / Semantic Scholar）を根拠ソースとして照合する。
+
+**現状（雛形段階）:** 主張抽出はヒューリスティック（文分割＋フィルタ）、`verifier.py` は LLM 未接続で常に `unverified` を返す。ベクトル検索は `sqlite_store.search_vec` まで実装済みだが埋め込み生成は未実装。インデクサは引用キーを解決せず、PDFファイル名をタイトルにしている。
+
+## コマンド
+
+Backend（`backend/` で実行、uv が Python 3.12 を `.python-version` で固定）:
+```bash
+uv sync                                                # 依存インストール
+uv run uvicorn app.main:app --reload --port 8000       # 開発サーバ
+uv run pytest                                          # 全テスト
+uv run pytest tests/test_api.py::test_job_is_consumed_once   # 単一テスト
+uv run ruff check . && uv run ruff format .            # Lint / 整形
+uv run python -m app.services.indexer [PDF_DIR]        # 論文PDFのインデックス作成
+```
+
+Frontend（`frontend/` で実行）:
+```bash
+npm install
+npm run dev          # http://localhost:5173（/api は :8000 にプロキシ）
+npm test             # vitest
+npx vitest run src/lib/segments.test.ts   # 単一テストファイル
+npm run typecheck    # tsc（Lint はこれのみ。ESLint 未導入）
+npm run build
+```
+
+`.claude/launch.json` に `backend` / `frontend` の起動設定がある。設定は `.env.example` を参照（`backend/.env` かリポジトリ直下 `.env` を読む）。
+
+## アーキテクチャ（1回の検証の流れ）
+
+1. **段落分割とハッシュ**（`frontend/src/lib/segments.ts`）: 空行区切りで段落化し SHA-256 を計算。キャッシュ単位は段落。
+2. **デバウンスと差分送信**（`hooks/useFactCheck.ts` + `lib/resultCache.ts`）: 入力停止 2.5 秒、文末記号の入力時は 0.6 秒で発火。`done` まで受信し終えた段落ハッシュだけを「完了」とみなし、それ以外を送る。新しい検証が始まると前のストリームを閉じ、未完了段落の途中結果は捨てて再送する。
+3. **2段階のSSE**（`backend/app/main.py`）: EventSource は GET しかできないため `POST /api/check` → `job_id`、`GET /api/check/{job_id}/stream` で `result`* → `done`（または `error`）を受信。ジョブは最初の GET で消費されるため、フロントは EventSource の自動再接続を許さず `error` で必ず閉じる。パイプラインはストリーム内で実行されるので、接続を閉じれば処理もキャンセルされる。
+4. **パイプライン**（`services/pipeline.py`）: `claim_extractor` → `retriever` → `verifier` を主張ごとに並列実行（`MAX_CONCURRENT_CLAIMS`）し、完了順に返す。
+5. **根拠検索**（`services/retriever.py`）: ローカル（`sqlite_store`、同期なので `asyncio.to_thread`）と Web 検索を並列実行。主張に引用キー（`[@key]` / `\cite{key}`）があれば、その論文を先に検索して上位に置く。片方が失敗しても他方の結果は返す。
+6. **配置と表示**: 結果の位置は「段落ハッシュ＋段落内オフセット」。フロントは現在の段落一覧から絶対位置を再計算する（`ResultCache.place`）。`EditorPane` は結果の計算元テキスト（`sourceDoc`）が現在の本文と完全一致するときだけデコレーションを差し替え、それ以外は既存デコレーションを編集に追従（map）させる。修正案の適用も対象範囲の本文が主張テキストと一致する場合のみ行う。
+
+`indexer.py` はリクエスト経路と独立したCLIバッチで、PDFをページ単位で約1200字チャンクに分割して格納する。
+
+### 守るべき不変条件
+- **型の同期**: `backend/app/schemas.py`（Pydantic）と `frontend/src/types/factcheck.ts` は同一スキーマ。片方を変えたら必ずもう片方も更新する。LLM の構造化出力スキーマもこの Pydantic モデルから生成する（`verifier.VerdictOutput`）。
+- **全文検索は trigram トークナイザ**: 日本語に単語境界がないため。クエリは `build_fts_query` で 3 文字以上の引用符付き部分文字列の OR に変換する（長いトークンは 4 文字ずつ分割）。FTS5 に生テキストを直接渡さない。
+- **チャンクIDの共有**: `chunks.id` = `chunks_fts.rowid` = `chunks_vec.rowid`。論文の再インデックス時は `upsert_paper` が3テーブルから古いチャンクを削除する。
+- **プロバイダ切替は `config.py` 経由**: 検索プロバイダ・LLM・APIキーは `Settings` から読む。サービス層にハードコードしない。
+- **ローカル完結**: 論文本文とインデックスはローカル SQLite のみ。外部に出るのは検索クエリと LLM 呼び出しだけ。
+
+## 技術スタック
+- Frontend: React 19 + Vite + TypeScript、CodeMirror 6、Tailwind CSS v4（`@tailwindcss/vite`）、vitest
+- Backend: Python 3.11+ / FastAPI / Uvicorn、PyMuPDF、SQLite（FTS5 + sqlite-vec）、httpx、pydantic-settings、pytest、ruff
+- LLM（予定）: 軽い処理（主張抽出・フィルタ）は Ollama または軽量クラウドモデル、厳密な照合・修正案生成は高精度モデル。いずれも構造化出力（JSON Schema）を使う。

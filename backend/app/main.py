@@ -1,0 +1,89 @@
+"""FastAPI entry point.
+
+Flow (EventSource can only GET, so a check is two requests):
+    POST /api/check            body: CheckRequest  → {"job_id": ...}
+    GET  /api/check/{job_id}/stream                → SSE: `result`* then `done` (or `error`)
+The pipeline runs inside the stream, so closing the EventSource cancels the work.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
+
+from app.config import get_settings
+from app.db.sqlite_store import SqliteStore
+from app.schemas import CheckJob, CheckRequest
+from app.services.pipeline import Pipeline
+from app.services.retriever import Retriever
+from app.services.verifier import Verifier
+
+# Pending jobs: created by POST, consumed (popped) by the first GET stream
+_jobs: dict[str, CheckRequest] = {}
+MAX_PENDING_JOBS = 32
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    settings = get_settings()
+    store = SqliteStore(settings.db_path, settings.embedding_dim)
+    app.state.pipeline = Pipeline(
+        Retriever(store, settings), Verifier(settings), settings.max_concurrent_claims
+    )
+    yield
+    store.close()
+
+
+app = FastAPI(title="Tadasu", lifespan=lifespan)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=get_settings().cors_origins,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.get("/api/health")
+async def health() -> dict[str, str]:
+    return {"status": "ok"}
+
+
+@app.post("/api/check", response_model=CheckJob)
+async def create_check(req: CheckRequest) -> CheckJob:
+    while len(_jobs) >= MAX_PENDING_JOBS:  # drop the oldest never-streamed job
+        _jobs.pop(next(iter(_jobs)))
+    job_id = uuid.uuid4().hex
+    _jobs[job_id] = req
+    return CheckJob(job_id=job_id)
+
+
+def _sse(event: str, data: str) -> str:
+    return f"event: {event}\ndata: {data}\n\n"
+
+
+@app.get("/api/check/{job_id}/stream")
+async def stream_check(job_id: str) -> StreamingResponse:
+    req = _jobs.pop(job_id, None)
+    if req is None:
+        raise HTTPException(status_code=404, detail="unknown or already consumed job")
+    pipeline: Pipeline = app.state.pipeline
+
+    async def events() -> AsyncIterator[str]:
+        try:
+            async for result in pipeline.run(req.segments):
+                yield _sse("result", result.model_dump_json())
+            yield _sse("done", "{}")
+        except Exception as e:  # surface pipeline failures to the client instead of hanging
+            yield _sse("error", json.dumps({"message": str(e)}))
+
+    return StreamingResponse(
+        events(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
