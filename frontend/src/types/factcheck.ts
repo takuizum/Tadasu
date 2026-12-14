@@ -34,6 +34,7 @@ export interface Evidence {
   title: string;
   snippet: string;
   url: string | null;
+  pdf_url: string | null;
   citation_key: string | null;
   score: number;
 }
@@ -68,4 +69,30 @@ export interface SourceInfo {
   chunks: number;
   /** unix seconds */
   added_at: number;
+}
+
+// ---- Paperpile library status & sync (backend: schemas.PaperpileStatus) -----------------
+
+export interface PaperpileSyncStats {
+  indexed: number;
+  unchanged: number;
+  relinked: number;
+  bib_indexed: number;
+  removed: number;
+  failed: number;
+  unmatched: string[];
+}
+
+export interface PaperpileStatus {
+  configured: boolean;
+  pdf_dir: string | null;
+  bib_source: string | null;
+  total_papers: number;
+  pdf_papers: number;
+  bib_only_papers: number;
+  linked_papers: number;
+  unmatched_pdfs: number;
+  total_chunks: number;
+  last_synced_at: number | null;
+  last_sync: PaperpileSyncStats | null;
 }

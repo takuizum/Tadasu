@@ -52,6 +52,8 @@ class PaperMeta:
     mtime: float = 0.0
     kind: SourceKind = "paperpile"
     url: str | None = None
+    doi: str | None = None
+    abstract: str | None = None
 
 
 @dataclass
@@ -66,20 +68,31 @@ class SourceRow:
 
 
 @dataclass
+class PaperpileCounts:
+    total_papers: int = 0
+    pdf_papers: int = 0
+    bib_only_papers: int = 0
+    linked_papers: int = 0
+    unmatched_pdfs: int = 0
+    total_chunks: int = 0
+
+
+@dataclass
 class ChunkHit:
     chunk_id: int
     paper_id: int
-    page: int  # 1-based PDF page; 0 for sources without pages (web pages)
+    page: int  # 1-based PDF page; 0 for sources without pages (web pages / BibTeX abstracts)
     text: str
     title: str
     citation_key: str | None
     score: float
     kind: SourceKind = "paperpile"
     url: str | None = None
+    path: str = ""
 
 
-_PAPER_COLS = "path, title, citation_key, authors, year, mtime, kind, url"
-_HIT_COLS = "c.id, c.paper_id, c.page, c.text, p.title, p.citation_key, p.kind, p.url"
+_PAPER_COLS = "path, title, citation_key, authors, year, mtime, kind, url, doi, abstract"
+_HIT_COLS = "c.id, c.paper_id, c.page, c.text, p.title, p.citation_key, p.kind, p.url, p.path"
 
 
 def _hit(r: sqlite3.Row, score: float) -> ChunkHit:
@@ -93,6 +106,7 @@ def _hit(r: sqlite3.Row, score: float) -> ChunkHit:
         score=score,
         kind=r["kind"],
         url=r["url"],
+        path=r["path"],
     )
 
 
@@ -102,6 +116,9 @@ class SqliteStore:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        if str(db_path) != ":memory:":
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
         self._lock = threading.RLock()
         self.embedding_dim = embedding_dim
         self.vec_enabled = self._load_sqlite_vec()
@@ -148,6 +165,10 @@ class SqliteStore:
             )
         if "url" not in cols:
             self.conn.execute("ALTER TABLE papers ADD COLUMN url TEXT")
+        if "doi" not in cols:
+            self.conn.execute("ALTER TABLE papers ADD COLUMN doi TEXT")
+        if "abstract" not in cols:
+            self.conn.execute("ALTER TABLE papers ADD COLUMN abstract TEXT")
         if self.vec_enabled:
             self.conn.execute(
                 "CREATE VIRTUAL TABLE IF NOT EXISTS chunks_vec "
@@ -165,11 +186,35 @@ class SqliteStore:
         return PaperMeta(**dict(row)) if row else None
 
     @_locked
+    def get_paper_by_id(self, paper_id: int) -> PaperMeta | None:
+        row = self.conn.execute(
+            f"SELECT {_PAPER_COLS} FROM papers WHERE id = ?", (paper_id,)
+        ).fetchone()
+        return PaperMeta(**dict(row)) if row else None
+
+    @_locked
+    def list_papers_by_kind(self, kind: SourceKind = "paperpile") -> list[tuple[int, PaperMeta]]:
+        rows = self.conn.execute(
+            f"SELECT id, {_PAPER_COLS} FROM papers WHERE kind = ?", (kind,)
+        ).fetchall()
+        return [(r["id"], PaperMeta(**{k: r[k] for k in r.keys() if k != "id"})) for r in rows]
+
+    @_locked
     def update_paper_meta(self, meta: PaperMeta) -> None:
         """Update bibliographic fields only (PDF unchanged, so chunks are kept)."""
         self.conn.execute(
-            "UPDATE papers SET citation_key=?, title=?, authors=?, year=? WHERE path=?",
-            (meta.citation_key, meta.title, meta.authors, meta.year, meta.path),
+            "UPDATE papers SET citation_key=?, title=?, authors=?, year=?, url=?, doi=?, "
+            "abstract=? WHERE path=?",
+            (
+                meta.citation_key,
+                meta.title,
+                meta.authors,
+                meta.year,
+                meta.url,
+                meta.doi,
+                meta.abstract,
+                meta.path,
+            ),
         )
         self.conn.commit()
 
@@ -185,6 +230,8 @@ class SqliteStore:
             meta.mtime,
             meta.kind,
             meta.url,
+            meta.doi,
+            meta.abstract,
         )
         row = cur.execute("SELECT id FROM papers WHERE path = ?", (meta.path,)).fetchone()
         if row:
@@ -192,13 +239,13 @@ class SqliteStore:
             self._delete_chunks(paper_id)
             cur.execute(
                 "UPDATE papers SET citation_key=?, title=?, authors=?, year=?, mtime=?, kind=?, "
-                "url=? WHERE id=?",
+                "url=?, doi=?, abstract=? WHERE id=?",
                 (*values, paper_id),
             )
         else:
             cur.execute(
-                "INSERT INTO papers (citation_key, title, authors, year, mtime, kind, url, path) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO papers (citation_key, title, authors, year, mtime, kind, url, doi, "
+                "abstract, path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (*values, meta.path),
             )
             paper_id = cur.lastrowid
@@ -262,6 +309,88 @@ class SqliteStore:
             kinds,
         )
         return [SourceRow(**dict(r)) for r in rows]
+
+    @_locked
+    def paperpile_counts(self) -> PaperpileCounts:
+        row = self.conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_papers,
+                COALESCE(SUM(CASE WHEN path NOT LIKE 'bib:%' THEN 1 ELSE 0 END), 0) AS pdf_papers,
+                COALESCE(SUM(CASE WHEN path LIKE 'bib:%' THEN 1 ELSE 0 END), 0) AS bib_only_papers,
+                COALESCE(
+                    SUM(CASE WHEN citation_key IS NOT NULL THEN 1 ELSE 0 END), 0
+                ) AS linked_papers,
+                COALESCE(
+                    SUM(CASE WHEN path NOT LIKE 'bib:%' AND citation_key IS NULL THEN 1 ELSE 0 END),
+                    0
+                ) AS unmatched_pdfs
+            FROM papers
+            WHERE kind = 'paperpile'
+            """
+        ).fetchone()
+        chunks_row = self.conn.execute(
+            """
+            SELECT COUNT(c.id) AS total_chunks
+            FROM chunks c JOIN papers p ON p.id = c.paper_id
+            WHERE p.kind = 'paperpile'
+            """
+        ).fetchone()
+        return PaperpileCounts(
+            total_papers=row["total_papers"],
+            pdf_papers=row["pdf_papers"],
+            bib_only_papers=row["bib_only_papers"],
+            linked_papers=row["linked_papers"],
+            unmatched_pdfs=row["unmatched_pdfs"],
+            total_chunks=chunks_row["total_chunks"],
+        )
+
+    @_locked
+    def get_fallback_chunks(self, citation_key: str, limit: int = 2) -> list[ChunkHit]:
+        """Return abstract / opening chunks of a cited paper when lexical FTS finds no hit."""
+        if limit <= 0:
+            return []
+        hits: list[ChunkHit] = []
+        papers = self.conn.execute(
+            "SELECT id, title, citation_key, kind, url, path, abstract "
+            "FROM papers WHERE citation_key = ?",
+            (citation_key,),
+        ).fetchall()
+        for p in papers:
+            is_pdf = not str(p["path"]).startswith("bib:")
+            if p["abstract"] and is_pdf:
+                hits.append(
+                    ChunkHit(
+                        chunk_id=-int(p["id"]),
+                        paper_id=p["id"],
+                        page=1 if p["kind"] in ("paperpile", "pdf") else 0,
+                        text=p["abstract"],
+                        title=p["title"],
+                        citation_key=p["citation_key"],
+                        score=0.0,
+                        kind=p["kind"],
+                        url=p["url"],
+                        path=p["path"],
+                    )
+                )
+            remaining = limit - len(hits)
+            if remaining <= 0:
+                break
+            rows = self.conn.execute(
+                f"""
+                SELECT {_HIT_COLS}
+                FROM chunks c
+                JOIN papers p ON p.id = c.paper_id
+                WHERE c.paper_id = ?
+                ORDER BY c.page ASC, c.id ASC
+                LIMIT ?
+                """,
+                (p["id"], remaining),
+            )
+            hits.extend(_hit(r, 0.0) for r in rows)
+            if len(hits) >= limit:
+                break
+        return hits[:limit]
 
     @_locked
     def search_fts(

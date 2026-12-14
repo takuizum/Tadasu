@@ -59,10 +59,14 @@ LLM は与えられた根拠だけで判定するよう指示しています。�
 - **URL を追加**: Webページなら本文だけを取り出して保存します（ナビゲーションや広告は除外）。PDF の URL なら PDF として読み込みます。同じ URL をもう一度追加すると取り直します。
 - **PDF を追加**: 手元の PDF ファイルを選ぶと `SOURCES_DIR`（既定は `backend/data/sources/`）にコピーして読み込みます。
 - 追加・削除すると、文書全体が新しい資料で再検証されます。
-- 検証結果カードの根拠には、Webページなら元ページへのリンクが付きます。
-- スキャン画像だけの PDF（文字データがないもの）は読み込めません。
+- 検証結果カードの根拠には、ローカルPDFなら該当ページ（`#page=N`）を開くリンク、WebページやDOI付き論文なら元ページへのリンクが付きます。
+- スキャン画像だけの PDF（文字データがないもの）はアップロードできません（Paperpile 側で BibTeX に `abstract` がある論文は Abstract が代わりに索引化されます）。
 
-## 論文PDFのインデックス作成
+## Paperpile 論文の同期・インデックス作成
+
+`.env` に `PAPERPILE_DIR`（Google Drive 同期フォルダなど）と `PAPERPILE_BIB`（ローカル `.bib` パス）または `PAPERPILE_BIB_URL`（Paperpile の自動更新 BibTeX URL）を設定すると、右ペイン「資料」タブの **「今すぐ同期」** ボタンからいつでも差分同期できます。
+
+CLI から実行することもできます。
 
 ```bash
 cd backend && uv run python -m app.services.indexer "/path/to/Paperpile" --bib /path/to/paperpile.bib
@@ -70,8 +74,9 @@ cd backend && uv run python -m app.services.indexer "/path/to/Paperpile" --bib /
 
 `PAPERPILE_DIR` / `PAPERPILE_BIB` を設定していれば引数は省略できます。
 
-- `--bib` には Paperpile から BibTeX 形式でエクスポートしたライブラリを指定します。各PDFに引用キー・タイトル・著者・年が付き、本文中の `[@key]` や `\cite{key}` で引用された論文が優先して参照されるようになります。BibTeX なしでも動きますが、引用キーによる優先参照は効きません。
-- PDF と BibTeX の対応付けは、`file` フィールドがあればそれを使い、なければ Paperpile のファイル名（`著者 年 - タイトル.pdf`、長いタイトルは途中で切れる）とタイトルを照合します。候補が複数あって決められない場合は対応付けしません。対応付けできなかったPDFは実行後に一覧表示されます。
+- `--bib`（または `PAPERPILE_BIB` / `PAPERPILE_BIB_URL`）には Paperpile の BibTeX エクスポートを指定します。各PDFに引用キー・タイトル・著者・年・DOI/URL・Abstract が付き、本文中の `[@key]` や `\cite{key}` で引用された論文が優先して参照されます（日本語本文から英語論文を引用した場合も Abstract・冒頭チャンクにフォールバックして照合されます）。
+- ローカルにまだ PDF がない書誌エントリでも、BibTeX に `abstract` が含まれていれば Abstract のみで索引化され検索・引用照合に使えます。削除・移動された古い PDF レコードは同期時に自動整理されます。
+- PDF と BibTeX の対応付けは、`file` フィールドがあればそれを使い、なければ Paperpile のファイル名（`著者 年 - タイトル.pdf`、長いタイトルは途中で切れる）とタイトル（LaTeX アクセント記法も自動デコード）を照合します。候補が複数あって決められない場合は対応付けしません。
 - 更新日時が変わっていないPDFは再解析しません（BibTeX 側の変更は反映されます）。
 
 ## テスト

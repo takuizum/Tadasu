@@ -1,4 +1,4 @@
-import type { SourceInfo } from "../types/factcheck";
+import type { PaperpileStatus, SourceInfo } from "../types/factcheck";
 
 /** fetch that throws with the backend's `detail` message on non-2xx responses. */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -34,3 +34,8 @@ export const uploadPdfSource = (file: File) =>
 
 export const deleteSource = (id: number) =>
   request<void>(`/api/sources/${id}`, { method: "DELETE" });
+
+export const getPaperpileStatus = () => request<PaperpileStatus>("/api/papers/status");
+
+export const syncPaperpile = () =>
+  request<PaperpileStatus>("/api/papers/sync", { method: "POST" });

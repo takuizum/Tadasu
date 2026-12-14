@@ -15,8 +15,9 @@ class Settings(BaseSettings):
     # Local paper index
     db_path: Path = Path("data/tadasu.sqlite3")
     paperpile_dir: Path | None = None
-    # Paperpile BibTeX export: maps PDFs to citation keys, authors and years
+    # Paperpile BibTeX export: local .bib file or Paperpile's auto-updating BibTeX URL
     paperpile_bib: Path | None = None
+    paperpile_bib_url: str | None = None
     embedding_dim: int = 768
     # Where uploaded PDFs are kept (web pages are stored only as text in the DB)
     sources_dir: Path = Path("data/sources")

@@ -47,6 +47,7 @@ class Evidence(BaseModel):
     title: str
     snippet: str
     url: str | None = None
+    pdf_url: str | None = None
     citation_key: str | None = None
     score: float = 0.0
 
@@ -77,3 +78,30 @@ class SourceInfo(BaseModel):
     url: str | None = None
     chunks: int
     added_at: float  # unix seconds
+
+
+# ---- Paperpile library status & sync ----------------------------------------------------
+
+
+class PaperpileSyncStats(BaseModel):
+    indexed: int
+    unchanged: int
+    relinked: int
+    bib_indexed: int
+    removed: int
+    failed: int
+    unmatched: list[str] = Field(default_factory=list)
+
+
+class PaperpileStatus(BaseModel):
+    configured: bool
+    pdf_dir: str | None = None
+    bib_source: str | None = None
+    total_papers: int
+    pdf_papers: int
+    bib_only_papers: int
+    linked_papers: int
+    unmatched_pdfs: int
+    total_chunks: int
+    last_synced_at: float | None = None
+    last_sync: PaperpileSyncStats | None = None

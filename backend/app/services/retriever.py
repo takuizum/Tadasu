@@ -21,17 +21,27 @@ _CITATION_MARKUP_RE = re.compile(
     r"\[[^\]]*@[^\]]*\]"  # Pandoc [@key]
     r"|\\[a-zA-Z]*cite[a-zA-Z]*\*?(\[[^\]]*\])*\{[^}]*\}"  # LaTeX \cite{key}
 )
-_SNIPPET_CHARS = 400
+_SNIPPET_CHARS = 800
 
 
 def query_text(claim: Claim) -> str:
     return _CITATION_MARKUP_RE.sub("", claim.text).strip()
 
 
+def _pdf_url(hit: ChunkHit) -> str | None:
+    if hit.kind not in ("paperpile", "pdf") or not hit.path or hit.path.startswith("bib:"):
+        return None
+    base = f"/api/papers/{hit.paper_id}/pdf"
+    return f"{base}#page={hit.page}" if hit.page > 0 else base
+
+
 class Retriever:
-    def __init__(self, store: SqliteStore, settings: Settings) -> None:
+    def __init__(
+        self, store: SqliteStore, settings: Settings, http: httpx.AsyncClient | None = None
+    ) -> None:
         self.store = store
         self.settings = settings
+        self.http = http
 
     async def retrieve(self, claim: Claim) -> list[Evidence]:
         local, web = await asyncio.gather(
@@ -53,9 +63,15 @@ class Retriever:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
         hits: list[ChunkHit] = []
+        seen: set[int] = set()
         for key in claim.citation_keys:
-            hits.extend(self.store.search_fts(q, limit=limit, citation_key=key))
-        seen = {h.chunk_id for h in hits}
+            key_hits = self.store.search_fts(q, limit=limit, citation_key=key)
+            if not key_hits:
+                key_hits = self.store.get_fallback_chunks(key, limit=min(2, limit))
+            for h in key_hits:
+                if h.chunk_id not in seen:
+                    hits.append(h)
+                    seen.add(h.chunk_id)
         for h in self.store.search_fts(q, limit=limit):
             if h.chunk_id not in seen:
                 hits.append(h)
@@ -67,6 +83,7 @@ class Retriever:
                 title=f"{h.title} (p.{h.page})" if h.page else h.title,
                 snippet=h.text[:_SNIPPET_CHARS],
                 url=h.url,
+                pdf_url=_pdf_url(h),
                 citation_key=h.citation_key,
                 score=h.score,
             )
@@ -79,11 +96,18 @@ class Retriever:
         provider = self.settings.search_provider
         if provider == "none":
             return []
+        if self.http is not None:
+            return await self._dispatch_web(self.http, provider, query_text(claim))
         async with httpx.AsyncClient(timeout=15) as client:
-            if provider == "tavily":
-                return await self._tavily(client, query_text(claim))
-            if provider == "semantic_scholar":
-                return await self._semantic_scholar(client, query_text(claim))
+            return await self._dispatch_web(client, provider, query_text(claim))
+
+    async def _dispatch_web(
+        self, client: httpx.AsyncClient, provider: str, q: str
+    ) -> list[Evidence]:
+        if provider == "tavily":
+            return await self._tavily(client, q)
+        if provider == "semantic_scholar":
+            return await self._semantic_scholar(client, q)
         raise ValueError(f"unknown search provider: {provider}")
 
     async def _tavily(self, client: httpx.AsyncClient, q: str) -> list[Evidence]:

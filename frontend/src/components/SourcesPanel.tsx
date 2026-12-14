@@ -1,6 +1,13 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
-import { addUrlSource, deleteSource, listSources, uploadPdfSource } from "../lib/api";
-import type { SourceInfo } from "../types/factcheck";
+import {
+  addUrlSource,
+  deleteSource,
+  getPaperpileStatus,
+  listSources,
+  syncPaperpile,
+  uploadPdfSource,
+} from "../lib/api";
+import type { PaperpileStatus, SourceInfo } from "../types/factcheck";
 
 interface Props {
   /** Called after sources change, so the document can be re-checked with them. */
@@ -9,13 +16,16 @@ interface Props {
 
 export function SourcesPanel({ onChanged }: Props) {
   const [sources, setSources] = useState<SourceInfo[]>([]);
+  const [paperpile, setPaperpile] = useState<PaperpileStatus | null>(null);
   const [url, setUrl] = useState("");
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     try {
-      setSources(await listSources());
+      const [srcList, ppStatus] = await Promise.all([listSources(), getPaperpileStatus()]);
+      setSources(srcList);
+      setPaperpile(ppStatus);
     } catch (e) {
       setError(`一覧を取得できませんでした: ${(e as Error).message}`);
     }
@@ -59,8 +69,73 @@ export function SourcesPanel({ onChanged }: Props) {
     void run("削除中…", () => deleteSource(s.id));
   };
 
+  const onSyncPaperpile = async () => {
+    setBusy("Paperpileを同期中…");
+    setError(null);
+    try {
+      const next = await syncPaperpile();
+      setPaperpile(next);
+      const st = next.last_sync;
+      if (st && st.indexed + st.relinked + st.bib_indexed + st.removed > 0) {
+        onChanged();
+      }
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  };
+
   return (
     <div className="space-y-4 p-3 text-sm">
+      {paperpile && (
+        <section className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="font-medium text-slate-800">📚 Paperpile ライブラリ</div>
+            {paperpile.configured && (
+              <button
+                type="button"
+                onClick={() => void onSyncPaperpile()}
+                disabled={busy !== null}
+                className="rounded border border-slate-300 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-50"
+              >
+                今すぐ同期
+              </button>
+            )}
+          </div>
+
+          <div className="text-xs text-slate-600 space-y-0.5">
+            <div>
+              登録論文: <span className="font-medium text-slate-800">{paperpile.total_papers}</span>{" "}
+              本（PDF {paperpile.pdf_papers}
+              {paperpile.bib_only_papers > 0 && ` / Abstractのみ ${paperpile.bib_only_papers}`}）
+              ・ 引用キー対応 <span className="font-medium">{paperpile.linked_papers}</span> 本 ・{" "}
+              {paperpile.total_chunks} 区画
+            </div>
+            {paperpile.unmatched_pdfs > 0 && (
+              <div className="text-amber-700">
+                BibTeX未対応のPDF: {paperpile.unmatched_pdfs} 本
+              </div>
+            )}
+            {!paperpile.configured && (
+              <div className="text-slate-400">
+                .env に PAPERPILE_DIR または PAPERPILE_BIB（PAPERPILE_BIB_URL）を設定すると画面から同期できます。
+              </div>
+            )}
+            {paperpile.last_synced_at && paperpile.last_sync && (
+              <div className="text-slate-400">
+                最終同期: {new Date(paperpile.last_synced_at * 1000).toLocaleTimeString("ja-JP")}（新規{" "}
+                {paperpile.last_sync.indexed} / 書誌更新 {paperpile.last_sync.relinked}
+                {paperpile.last_sync.bib_indexed > 0 &&
+                  ` / Abstract ${paperpile.last_sync.bib_indexed}`}
+                {paperpile.last_sync.removed > 0 && ` / 削除 ${paperpile.last_sync.removed}`} / 未変更{" "}
+                {paperpile.last_sync.unchanged}）
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       <p className="text-xs text-slate-500">
         追加したWebページやPDFは、Paperpileの論文と同じように根拠として検索されます。
       </p>

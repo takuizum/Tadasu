@@ -8,6 +8,7 @@ The pipeline runs inside the stream, so closing the EventSource cancels the work
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from collections.abc import AsyncIterator
@@ -20,6 +21,7 @@ from fastapi.responses import StreamingResponse
 
 from app.config import get_settings
 from app.db.sqlite_store import SqliteStore
+from app.routes_papers import router as papers_router
 from app.routes_sources import router as sources_router
 from app.schemas import CheckJob, CheckRequest
 from app.services.pipeline import Pipeline
@@ -37,9 +39,14 @@ async def lifespan(app: FastAPI):
     store = SqliteStore(settings.db_path, settings.embedding_dim)
     app.state.settings = settings
     app.state.store = store
-    app.state.http = httpx.AsyncClient(timeout=30)  # fetching user-added web sources
+    app.state.http = httpx.AsyncClient(timeout=30)  # fetching web sources, BibTeX URLs & search
+    app.state.paperpile_sync_lock = asyncio.Lock()
+    app.state.paperpile_last_synced_at = None
+    app.state.paperpile_last_sync = None
     app.state.pipeline = Pipeline(
-        Retriever(store, settings), Verifier(settings), settings.max_concurrent_claims
+        Retriever(store, settings, app.state.http),
+        Verifier(settings),
+        settings.max_concurrent_claims,
     )
     yield
     await app.state.http.aclose()
@@ -54,6 +61,7 @@ app.add_middleware(
     allow_headers=["*"],
 )
 app.include_router(sources_router)
+app.include_router(papers_router)
 
 
 @app.get("/api/health")

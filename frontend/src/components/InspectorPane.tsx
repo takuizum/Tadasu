@@ -66,24 +66,42 @@ export function InspectorPane({ results, activeId, onSelect, onApply }: Props) {
                   根拠 {r.evidence.length} 件
                 </summary>
                 <ul className="mt-1 space-y-2">
-                  {r.evidence.map((ev, i) => (
-                    <li key={i} className="border-l-2 border-slate-200 pl-2">
-                      <div className="font-medium">
-                        {ev.source === "local" ? "📄 " : "🌐 "}
-                        {ev.url ? (
-                          <a href={ev.url} target="_blank" rel="noreferrer" className="underline">
-                            {ev.title}
-                          </a>
-                        ) : (
-                          ev.title
-                        )}
-                        {ev.citation_key && (
-                          <span className="ml-1 text-slate-400">@{ev.citation_key}</span>
-                        )}
-                      </div>
-                      <p className="text-slate-600">{ev.snippet}</p>
-                    </li>
-                  ))}
+                  {r.evidence.map((ev, i) => {
+                    const primaryUrl = ev.pdf_url ?? ev.url;
+                    return (
+                      <li key={i} className="border-l-2 border-slate-200 pl-2">
+                        <div className="font-medium">
+                          {ev.source === "local" ? "📄 " : "🌐 "}
+                          {primaryUrl ? (
+                            <a
+                              href={primaryUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="underline"
+                            >
+                              {ev.title}
+                            </a>
+                          ) : (
+                            ev.title
+                          )}
+                          {ev.citation_key && (
+                            <span className="ml-1 text-slate-400">@{ev.citation_key}</span>
+                          )}
+                          {ev.pdf_url && ev.url && (
+                            <a
+                              href={ev.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="ml-1.5 font-normal text-blue-600 underline"
+                            >
+                              DOI/Web↗
+                            </a>
+                          )}
+                        </div>
+                        <p className="text-slate-600">{ev.snippet}</p>
+                      </li>
+                    );
+                  })}
                 </ul>
               </details>
             )}

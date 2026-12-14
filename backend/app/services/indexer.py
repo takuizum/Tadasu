@@ -58,6 +58,9 @@ def paper_meta(pdf: Path, mtime: float, library: PaperLibrary | None) -> PaperMe
         authors=entry.authors,
         year=entry.year,
         mtime=mtime,
+        url=entry.url,
+        doi=entry.doi,
+        abstract=entry.abstract,
     )
 
 
@@ -66,36 +69,78 @@ class IndexStats:
     indexed: int = 0
     unchanged: int = 0
     relinked: int = 0  # PDF unchanged, bibliographic data updated
+    bib_indexed: int = 0  # BibTeX entries without a local PDF indexed via their abstract
+    removed: int = 0  # Stale Paperpile rows deleted because PDF/BibTeX entry disappeared
     failed: int = 0
     unmatched: list[str] = field(default_factory=list)
 
 
 def index_directory(
-    store: SqliteStore, pdf_dir: Path, library: PaperLibrary | None = None
+    store: SqliteStore, pdf_dir: Path | None, library: PaperLibrary | None = None
 ) -> IndexStats:
     stats = IndexStats()
-    for pdf in sorted(pdf_dir.rglob("*.pdf")):
-        mtime = pdf.stat().st_mtime
-        meta = paper_meta(pdf, mtime, library)
-        if library and meta.citation_key is None:
-            stats.unmatched.append(pdf.name)
-        stored = store.get_paper(str(pdf))
-        if stored and stored.mtime == mtime:
-            if stored == meta:
-                stats.unchanged += 1
-            else:
-                store.update_paper_meta(meta)
-                stats.relinked += 1
-            continue
-        try:
-            pages = extract_pages(pdf)
-        except Exception as e:  # broken/encrypted PDFs should not stop the run
-            log.warning("failed to parse %s: %s", pdf, e)
-            stats.failed += 1
-            continue
-        store.upsert_paper(meta, pages)
-        stats.indexed += 1
-        log.info("indexed %s (%d chunks, key=%s)", pdf.name, len(pages), meta.citation_key)
+    seen_paths: set[str] = set()
+    matched_keys: set[str] = set()
+
+    if pdf_dir and pdf_dir.is_dir():
+        for pdf in sorted(pdf_dir.rglob("*.pdf")):
+            path_str = str(pdf)
+            seen_paths.add(path_str)
+            mtime = pdf.stat().st_mtime
+            meta = paper_meta(pdf, mtime, library)
+            if meta.citation_key:
+                matched_keys.add(meta.citation_key)
+            elif library:
+                stats.unmatched.append(pdf.name)
+            stored = store.get_paper(path_str)
+            if stored and stored.mtime == mtime:
+                if stored == meta:
+                    stats.unchanged += 1
+                else:
+                    store.update_paper_meta(meta)
+                    stats.relinked += 1
+                continue
+            try:
+                pages = extract_pages(pdf)
+            except Exception as e:  # broken/encrypted PDFs should not stop the run
+                log.warning("failed to parse %s: %s", pdf, e)
+                stats.failed += 1
+                continue
+            if not pages and meta.abstract:
+                pages = [(0, chunk) for chunk in chunk_text(meta.abstract)]
+            store.upsert_paper(meta, pages)
+            stats.indexed += 1
+            log.info("indexed %s (%d chunks, key=%s)", pdf.name, len(pages), meta.citation_key)
+
+    if library:
+        for entry in library.entries:
+            if entry.key in matched_keys or not entry.abstract:
+                continue
+            bib_path = f"bib:{entry.key}"
+            seen_paths.add(bib_path)
+            bib_meta = PaperMeta(
+                path=bib_path,
+                title=entry.title or entry.key,
+                citation_key=entry.key,
+                authors=entry.authors,
+                year=entry.year,
+                url=entry.url,
+                doi=entry.doi,
+                abstract=entry.abstract,
+            )
+            stored = store.get_paper(bib_path)
+            if stored == bib_meta:
+                continue
+            pages = [(0, chunk) for chunk in chunk_text(entry.abstract)]
+            store.upsert_paper(bib_meta, pages)
+            stats.bib_indexed += 1
+
+    # Remove stale Paperpile entries (deleted/moved PDFs or bib-only rows now backed by a PDF)
+    for paper_id, existing in store.list_papers_by_kind("paperpile"):
+        if existing.path not in seen_paths:
+            store.delete_paper(paper_id)
+            stats.removed += 1
+
     return stats
 
 
@@ -108,8 +153,10 @@ def main(argv: list[str] | None = None) -> int:
         "--bib", type=Path, default=settings.paperpile_bib, help="Paperpile BibTeX export"
     )
     args = parser.parse_args(argv)
-    if not args.pdf_dir or not args.pdf_dir.is_dir():
-        parser.error("PDF directory not found: pass it or set PAPERPILE_DIR")
+    if (not args.pdf_dir or not args.pdf_dir.is_dir()) and not (args.bib and args.bib.is_file()):
+        parser.error("Pass a PDF directory (or PAPERPILE_DIR) and/or --bib (PAPERPILE_BIB)")
+    if args.pdf_dir and not args.pdf_dir.is_dir():
+        parser.error(f"PDF directory not found: {args.pdf_dir}")
     library = None
     if args.bib:
         if not args.bib.is_file():
@@ -123,10 +170,12 @@ def main(argv: list[str] | None = None) -> int:
     store = SqliteStore(settings.db_path, settings.embedding_dim)
     s = index_directory(store, args.pdf_dir, library)
     log.info(
-        "done: %d indexed, %d unchanged, %d relinked, %d failed",
+        "done: %d indexed, %d unchanged, %d relinked, %d bib-only, %d removed, %d failed",
         s.indexed,
         s.unchanged,
         s.relinked,
+        s.bib_indexed,
+        s.removed,
         s.failed,
     )
     if s.unmatched:
