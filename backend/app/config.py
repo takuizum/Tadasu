@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     semantic_scholar_api_key: str | None = None
 
     # LLMs. An empty/unset model disables that stage (verifier falls back to "unverified").
-    # light: claim extraction (not wired yet); strict: verification + rewrite suggestions
+    # light: fast Stage-1 triage (only escalates flagged claims to strict when both are set)
     light_llm_provider: Literal["anthropic", "ollama"] = "ollama"
     light_llm_model: str | None = None
     strict_llm_provider: Literal["anthropic", "ollama"] = "anthropic"

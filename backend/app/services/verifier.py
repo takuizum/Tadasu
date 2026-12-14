@@ -1,24 +1,40 @@
-"""Judge a claim against retrieved evidence and propose a rewrite, using the strict LLM.
+"""Judge a claim against retrieved evidence and propose a rewrite, using LLM(s) + SQLite cache.
 
-Without a configured strict model (STRICT_LLM_MODEL), or when no evidence was found, no LLM
-call is made and the claim is returned as UNVERIFIED. LLM failures are per-claim: they are
-reported in `rationale` instead of aborting the whole stream.
+Without a configured model (STRICT_LLM_MODEL / LIGHT_LLM_MODEL), or when no evidence was found,
+no LLM call is made and the claim is returned as UNVERIFIED.
+
+When both LIGHT_LLM_MODEL and STRICT_LLM_MODEL are configured (and differ), verification runs as a
+two-stage cascade:
+  1. Stage 1 (light_llm): fast primary check. `supported` / `unverified` (priority <= 1) finish
+     immediately without calling the strict model.
+  2. Stage 2 (strict_llm): only claims flagged by Stage 1 (`partially_supported` / `contradicted`
+     or priority >= 2) are sent to the strict model for high-precision rewrite generation,
+     yielding Stage 1 immediately and Stage 2 once ready over SSE.
+
+Successful verdicts are cached in SQLite by (prompt_version, model, claim, evidence) so editing a
+single sentence in a multi-sentence paragraph skips LLM calls for all unchanged sentences.
 """
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import re
+from collections.abc import AsyncIterator
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from app.config import Settings
+from app.db.sqlite_store import SqliteStore
 from app.schemas import Claim, Evidence, VerificationResult, VerificationStatus
 from app.services.claim_extractor import extract_citation_keys
 from app.services.llm import StructuredLLM, make_llm
 
 log = logging.getLogger(__name__)
+
+PROMPT_VERSION = "v2"
 
 
 class VerdictOutput(BaseModel):
@@ -66,6 +82,39 @@ SYSTEM_PROMPT = """\
 - 元の主張にある引用記法（[@key] や \\cite{key}）はそのまま残す。新しい引用キーを作らない\
 （[@2] や [@key] のような根拠番号・仮のキーは禁止）。
 - unverified の場合は断定を弱める表現にするか、null にする。
+- 根拠資料が英語で主張が日本語の場合も、意味・数値・条件を正確に突き合わせて判定し、suggestion は主張と同じ日本語で書くこと。
+
+判定例（Few-shot）:
+
+例1（日英照合・裏付けあり）
+主張: Transformerは再帰や畳み込みを排し、注意機構のみに基づくアーキテクチャとして提案された [@Vaswani2017-ab]。
+根拠 [1] (ローカル論文 @Vaswani2017-ab): We propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely.
+出力:
+- status: "supported"
+- rewrite_priority: 0
+- rationale: "根拠[1]にて、Transformerは再帰と畳み込みを完全に排し注意機構のみに基づくアーキテクチャとして提案されている。"
+- supporting_evidence: [1]
+- suggestion: null
+
+例2（数値・条件のズレ・矛盾または一部裏付け）
+主張: TransformerはWMT 2014英独翻訳タスクで41.8 BLEUを達成した [@Vaswani2017-ab]。
+根拠 [1] (ローカル論文 @Vaswani2017-ab): On the WMT 2014 English-to-German translation task, the big Transformer model achieves 28.4 BLEU. On the WMT 2014 English-to-French translation task, our model establishes a new single-model state-of-the-art BLEU score of 41.8.
+出力:
+- status: "contradicted"
+- rewrite_priority: 3
+- rationale: "根拠[1]によれば、41.8 BLEUは英仏翻訳タスクのスコアであり、英独翻訳タスクのスコアは28.4 BLEUである。"
+- supporting_evidence: [1]
+- suggestion: "TransformerはWMT 2014英独翻訳タスクで28.4 BLEU（英仏翻訳タスクで41.8 BLEU）を達成した [@Vaswani2017-ab]。"
+
+例3（根拠と無関係）
+主張: 学習率はウォームアップ期間後にステップ数の平方根に反比例して減衰させた。
+根拠 [1] (ローカル論文): Batch normalization reduces internal covariate shift in deep networks.
+出力:
+- status: "unverified"
+- rewrite_priority: 1
+- rationale: "提示された根拠[1]はバッチ正規化に関する記述であり、学習率スケジュールの裏付けが含まれていない。"
+- supporting_evidence: []
+- suggestion: null
 """
 
 
@@ -112,35 +161,160 @@ _CITATION_GROUP_RE = re.compile(
 )
 
 
+def _model_tag(provider: str, model: str | None, llm: StructuredLLM | None) -> str:
+    if model:
+        return f"{provider}:{model}"
+    return f"custom:{getattr(llm, 'model', type(llm).__name__)}"
+
+
+def build_cache_key(model_tag: str, claim: Claim, evidence: list[Evidence]) -> str:
+    payload = {
+        "v": PROMPT_VERSION,
+        "m": model_tag,
+        "c": claim.text.strip(),
+        "k": claim.citation_keys,
+        "e": [(ev.source, ev.citation_key or "", ev.title, ev.snippet) for ev in evidence],
+    }
+    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _needs_strict_escalation(verdict: VerdictOutput) -> bool:
+    return (
+        verdict.status in ("contradicted", "partially_supported") or verdict.rewrite_priority >= 2
+    )
+
+
 class Verifier:
-    def __init__(self, settings: Settings, llm: StructuredLLM | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings,
+        llm: StructuredLLM | None = None,
+        *,
+        light_llm: StructuredLLM | None = None,
+        store: SqliteStore | None = None,
+    ) -> None:
         self.settings = settings
+        self.store = store
         self.llm = llm or make_llm(
             settings.strict_llm_provider, settings.strict_llm_model, settings
         )
+        self.strict_tag = _model_tag(
+            settings.strict_llm_provider, settings.strict_llm_model, self.llm
+        )
+        same_model = (
+            llm is None
+            and light_llm is None
+            and settings.light_llm_model
+            and settings.strict_llm_model
+            and settings.light_llm_provider == settings.strict_llm_provider
+            and settings.light_llm_model == settings.strict_llm_model
+        )
+        self.light_llm = (
+            None
+            if same_model
+            else (
+                light_llm
+                or make_llm(settings.light_llm_provider, settings.light_llm_model, settings)
+            )
+        )
+        self.light_tag = _model_tag(
+            settings.light_llm_provider, settings.light_llm_model, self.light_llm
+        )
 
-    async def verify(
+    async def _call_or_cached(
+        self,
+        llm: StructuredLLM,
+        model_tag: str,
+        claim: Claim,
+        evidence: list[Evidence],
+        context: str | None,
+    ) -> VerdictOutput:
+        cache_key = build_cache_key(model_tag, claim, evidence) if self.store else None
+        if self.store and cache_key:
+            cached = self.store.get_cached_verdict(cache_key)
+            if cached is not None:
+                return VerdictOutput.model_validate_json(cached)
+        verdict = await llm.generate(
+            SYSTEM_PROMPT, build_prompt(claim, evidence, context), VerdictOutput
+        )
+        if self.store and cache_key:
+            self.store.set_cached_verdict(cache_key, verdict.model_dump_json())
+        return verdict
+
+    async def verify_stream(
         self, claim: Claim, evidence: list[Evidence], context: str | None = None
-    ) -> VerificationResult:
+    ) -> AsyncIterator[VerificationResult]:
         if not evidence:
-            return self._unverified(
+            yield self._unverified(
                 claim, evidence, "根拠が見つかりませんでした。出典の追加を検討してください。"
             )
-        if self.llm is None:
-            return self._unverified(
+            return
+        if self.llm is None and self.light_llm is None:
+            yield self._unverified(
                 claim,
                 evidence,
                 f"{len(evidence)} 件の候補根拠を取得しました（LLM照合は未設定）。",
                 0,
             )
+            return
+
+        # Two-stage cascade when both light_llm and strict llm are configured
+        if self.light_llm is not None and self.llm is not None:
+            # Fast path: if strict verdict is already cached, return it immediately (0 LLM calls)
+            if self.store:
+                strict_key = build_cache_key(self.strict_tag, claim, evidence)
+                cached_strict = self.store.get_cached_verdict(strict_key)
+                if cached_strict is not None:
+                    yield self._to_result(
+                        claim, evidence, VerdictOutput.model_validate_json(cached_strict)
+                    )
+                    return
+
+            try:
+                light_verdict = await self._call_or_cached(
+                    self.light_llm, self.light_tag, claim, evidence, context
+                )
+            except Exception as e:
+                log.warning("Light LLM failed for %s, falling back to strict: %s", claim.id, e)
+                light_verdict = None
+
+            if light_verdict is not None:
+                light_res = self._to_result(claim, evidence, light_verdict)
+                yield light_res
+                if not _needs_strict_escalation(light_verdict):
+                    return
+                # Escalate flagged claim to strict LLM for precision rewrite
+                try:
+                    strict_verdict = await self._call_or_cached(
+                        self.llm, self.strict_tag, claim, evidence, context
+                    )
+                except Exception as e:
+                    log.warning("Strict LLM escalation failed for %s: %s", claim.id, e)
+                    return
+                yield self._to_result(claim, evidence, strict_verdict)
+                return
+
+        # Single-stage (either strict_llm alone, light_llm alone, or light_llm errored)
+        active_llm = self.llm or self.light_llm
+        active_tag = self.strict_tag if self.llm is not None else self.light_tag
+        assert active_llm is not None
         try:
-            verdict = await self.llm.generate(
-                SYSTEM_PROMPT, build_prompt(claim, evidence, context), VerdictOutput
-            )
+            verdict = await self._call_or_cached(active_llm, active_tag, claim, evidence, context)
         except Exception as e:
             log.warning("LLM verification failed for %s: %s", claim.id, e)
-            return self._unverified(claim, evidence, f"LLM照合に失敗しました: {e}", 0)
-        return self._to_result(claim, evidence, verdict)
+            yield self._unverified(claim, evidence, f"LLM照合に失敗しました: {e}", 0)
+            return
+        yield self._to_result(claim, evidence, verdict)
+
+    async def verify(
+        self, claim: Claim, evidence: list[Evidence], context: str | None = None
+    ) -> VerificationResult:
+        last: VerificationResult | None = None
+        async for res in self.verify_stream(claim, evidence, context):
+            last = res
+        assert last is not None
+        return last
 
     @staticmethod
     def _unverified(

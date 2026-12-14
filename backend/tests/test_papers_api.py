@@ -58,6 +58,11 @@ def test_paperpile_status_sync_and_pdf_view(client, tmp_path):
     assert client.get(f"/api/papers/{bib_id}/pdf").status_code == 404
     assert client.get("/api/papers/99999/pdf").status_code == 404
 
+    # Citation autocomplete endpoint returns linked entries ordered by year DESC
+    cites = client.get("/api/papers/citations").json()
+    assert [c["citation_key"] for c in cites] == ["BibOnly2025", "Vaswani2017-ab"]
+    assert cites[1]["authors"] == "Vaswani, Ashish" and cites[1]["year"] == 2017
+
 
 def test_paperpile_sync_via_remote_bib_url_masks_secret_token(client):
     secret_url = "https://paperpile.com/eb/superSecretToken123"

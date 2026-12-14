@@ -1,7 +1,8 @@
-"""API for Paperpile library status, on-demand sync, and inline local PDF viewing.
+"""API for Paperpile library status, on-demand sync, citation keys, and inline PDF viewing.
 
 GET  /api/papers/status        → PaperpileStatus
 POST /api/papers/sync          → PaperpileStatus
+GET  /api/papers/citations     → list[CitationCandidate]
 GET  /api/papers/{paper_id}/pdf → application/pdf (inline, supports #page=N in browsers)
 """
 
@@ -18,7 +19,7 @@ from fastapi.responses import FileResponse
 
 from app.config import Settings
 from app.db.sqlite_store import SqliteStore
-from app.schemas import PaperpileStatus, PaperpileSyncStats
+from app.schemas import CitationCandidate, PaperpileStatus, PaperpileSyncStats
 from app.services.bibtex import BibEntry, load_bibtex, parse_bibtex
 from app.services.indexer import index_directory
 from app.services.paper_matcher import PaperLibrary
@@ -91,6 +92,20 @@ async def _load_bib_entries(settings: Settings, client: httpx.AsyncClient) -> li
 @router.get("/status", response_model=PaperpileStatus)
 async def paperpile_status(request: Request) -> PaperpileStatus:
     return _build_status(request)
+
+
+@router.get("/citations", response_model=list[CitationCandidate])
+async def list_citations(request: Request) -> list[CitationCandidate]:
+    store: SqliteStore = request.app.state.store
+    return [
+        CitationCandidate(
+            citation_key=r.citation_key,
+            title=r.title,
+            authors=r.authors,
+            year=r.year,
+        )
+        for r in store.list_citations()
+    ]
 
 
 @router.post("/sync", response_model=PaperpileStatus)

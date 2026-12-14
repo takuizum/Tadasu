@@ -3,7 +3,8 @@ import { EditorState, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
-import type { PlacedResult } from "../types/factcheck";
+import { createCitationCompletionSource } from "../lib/citations";
+import type { CitationCandidate, PlacedResult } from "../types/factcheck";
 
 export interface EditorHandle {
   /** Replace [from, to) only if it still contains `expected`. Returns false if stale. */
@@ -16,6 +17,7 @@ interface Props {
   /** Document text the result positions were computed against */
   sourceDoc: string;
   activeId: string | null;
+  citations?: CitationCandidate[];
   onChange(doc: string, sentenceEnded: boolean): void;
   onCursor(pos: number): void;
 }
@@ -48,15 +50,18 @@ function buildDecorations(results: PlacedResult[], activeId: string | null): Dec
 }
 
 export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
-  { initialDoc, results, sourceDoc, activeId, onChange, onCursor },
+  { initialDoc, results, sourceDoc, activeId, citations = [], onChange, onCursor },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
   const callbacks = useRef({ onChange, onCursor });
   callbacks.current = { onChange, onCursor };
+  const citationsRef = useRef<CitationCandidate[]>(citations);
+  citationsRef.current = citations;
 
   useEffect(() => {
+    const citationAutocomplete = createCitationCompletionSource(() => citationsRef.current);
     const view = new EditorView({
       parent: hostRef.current!,
       state: EditorState.create({
@@ -64,6 +69,7 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
         extensions: [
           basicSetup,
           markdown(),
+          EditorState.languageData.of(() => [{ autocomplete: citationAutocomplete }]),
           EditorView.lineWrapping,
           decorationField,
           EditorView.updateListener.of((u) => {

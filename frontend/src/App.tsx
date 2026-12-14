@@ -1,10 +1,11 @@
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorPane, type EditorHandle } from "./components/EditorPane";
 import { InspectorPane } from "./components/InspectorPane";
 import { SourcesPanel } from "./components/SourcesPanel";
 import { type Scope, StatusBar } from "./components/StatusBar";
 import { useFactCheck } from "./hooks/useFactCheck";
-import type { PlacedResult } from "./types/factcheck";
+import { listCitations } from "./lib/api";
+import type { CitationCandidate, PlacedResult } from "./types/factcheck";
 
 const INITIAL_DOC = `# Tadasu
 
@@ -21,7 +22,25 @@ export default function App() {
   const [scope, setScope] = useState<Scope>("all");
   const [activeId, setActiveId] = useState<string | null>(null);
   const [tab, setTab] = useState<"results" | "sources">("results");
+  const [citations, setCitations] = useState<CitationCandidate[]>([]);
   const { results, sourceDoc, status, error, recheckAll } = useFactCheck(doc, sentenceEnded);
+
+  const reloadCitations = useCallback(async () => {
+    try {
+      setCitations(await listCitations());
+    } catch {
+      // Non-fatal: editor continues working without citation autocomplete
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadCitations();
+  }, [reloadCitations]);
+
+  const onSourcesChanged = useCallback(() => {
+    void reloadCitations();
+    recheckAll();
+  }, [reloadCitations, recheckAll]);
 
   const onChange = useCallback((next: string, ended: boolean) => {
     setDoc(next);
@@ -50,6 +69,7 @@ export default function App() {
             results={results}
             sourceDoc={sourceDoc}
             activeId={activeId}
+            citations={citations}
             onChange={onChange}
             onCursor={setCursor}
           />
@@ -85,7 +105,7 @@ export default function App() {
                 onApply={onApply}
               />
             ) : (
-              <SourcesPanel onChanged={recheckAll} />
+              <SourcesPanel onChanged={onSourcesChanged} />
             )}
           </div>
         </aside>

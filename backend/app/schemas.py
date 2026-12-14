@@ -105,3 +105,10 @@ class PaperpileStatus(BaseModel):
     total_chunks: int
     last_synced_at: float | None = None
     last_sync: PaperpileSyncStats | None = None
+
+
+class CitationCandidate(BaseModel):
+    citation_key: str
+    title: str
+    authors: str | None = None
+    year: int | None = None

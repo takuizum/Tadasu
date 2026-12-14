@@ -1,6 +1,7 @@
 import asyncio
 
 from app.config import Settings
+from app.db.sqlite_store import SqliteStore
 from app.schemas import Claim, Evidence
 from app.services.verifier import VerdictOutput, Verifier, build_prompt, clean_suggestion
 
@@ -109,3 +110,90 @@ def test_clean_suggestion_strips_only_invented_citations():
     assert clean_suggestion("It is 28.4 BLEU. [@1]", CLAIM) == "It is 28.4 BLEU."
     assert clean_suggestion(r"水は100度 \cite{x}。", CLAIM) == "水は100度。"
     assert clean_suggestion("  ", CLAIM) is None
+
+
+def test_sqlite_verification_cache_skips_unchanged_claims_across_paragraph_edits():
+    store = SqliteStore(":memory:", embedding_dim=4)
+    llm = FakeLLM(
+        {
+            "status": "supported",
+            "rewrite_priority": 0,
+            "rationale": "根拠と一致 [2]",
+            "supporting_evidence": [2],
+            "suggestion": None,
+        }
+    )
+    llm.model = "strict-v1"
+    verifier = Verifier(Settings(), llm, store=store)
+
+    r1 = run(verifier, context="段落の旧テキスト。" + CLAIM.text)
+    # Editing another sentence in the paragraph changes `context`, but NOT claim or evidence
+    r2 = run(verifier, context="段落の別文を編集した後。" + CLAIM.text)
+    assert r1.status == "supported" and r2.status == "supported"
+    assert len(llm.calls) == 1
+
+    # Changing evidence invalidates the cache key
+    new_ev = [Evidence(source="web", title="New", snippet="新しい根拠テキスト")]
+    run(verifier, evidence=new_ev)
+    assert len(llm.calls) == 2
+
+
+def test_two_stage_cascade_skips_strict_on_supported_and_escalates_flagged():
+    store = SqliteStore(":memory:", embedding_dim=4)
+
+    async def collect(verifier):
+        items = []
+        async for item in verifier.verify_stream(CLAIM, EVIDENCE):
+            items.append(item)
+        return items
+
+    # Case 1: Stage-1 says supported → strict LLM is never called
+    light_ok = FakeLLM(
+        {
+            "status": "supported",
+            "rewrite_priority": 0,
+            "rationale": "一致 [2]",
+            "supporting_evidence": [2],
+            "suggestion": None,
+        }
+    )
+    light_ok.model = "haiku"
+    strict_unused = FakeLLM(error=AssertionError("strict should not run for supported claims"))
+    strict_unused.model = "sonnet"
+    res_ok = asyncio.run(collect(Verifier(Settings(), strict_unused, light_llm=light_ok)))
+    assert len(res_ok) == 1 and res_ok[0].status == "supported"
+    assert len(light_ok.calls) == 1 and len(strict_unused.calls) == 0
+
+    # Case 2: Stage-1 flags contradiction → yields fast Stage-1 result, then Stage-2 rewrite
+    light_flag = FakeLLM(
+        {
+            "status": "contradicted",
+            "rewrite_priority": 3,
+            "rationale": "一次判定: 沸点が異なる [2]",
+            "supporting_evidence": [2],
+            "suggestion": None,
+        }
+    )
+    light_flag.model = "haiku"
+    strict_fix = FakeLLM(
+        {
+            "status": "contradicted",
+            "rewrite_priority": 3,
+            "rationale": "精密判定: 水は1気圧で100度で沸騰する [2]",
+            "supporting_evidence": [2],
+            "suggestion": "水は100度で沸騰する [@a2020]。",
+        }
+    )
+    strict_fix.model = "sonnet"
+    cascade = Verifier(Settings(), strict_fix, light_llm=light_flag, store=store)
+    streamed = asyncio.run(collect(cascade))
+    assert len(streamed) == 2
+    assert streamed[0].suggestion is None
+    assert streamed[1].suggestion == "水は100度で沸騰する [@a2020]。"
+    assert len(light_flag.calls) == 1 and len(strict_fix.calls) == 1
+
+    # Re-checking the same claim hits strict cache directly (0 calls to light or strict!)
+    cached_stream = asyncio.run(collect(cascade))
+    assert len(cached_stream) == 1
+    assert cached_stream[0].suggestion == "水は100度で沸騰する [@a2020]。"
+    assert len(light_flag.calls) == 1 and len(strict_fix.calls) == 1

@@ -18,6 +18,7 @@ import re
 import sqlite3
 import struct
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -75,6 +76,14 @@ class PaperpileCounts:
     linked_papers: int = 0
     unmatched_pdfs: int = 0
     total_chunks: int = 0
+
+
+@dataclass
+class CitationRow:
+    citation_key: str
+    title: str
+    authors: str | None
+    year: int | None
 
 
 @dataclass
@@ -155,6 +164,11 @@ class SqliteStore:
                 text TEXT NOT NULL
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, tokenize='trigram');
+            CREATE TABLE IF NOT EXISTS verification_cache (
+                cache_key TEXT PRIMARY KEY,
+                verdict_json TEXT NOT NULL,
+                created_at REAL NOT NULL
+            );
             """
         )
         # Migrations for databases created before user-added sources existed
@@ -311,6 +325,19 @@ class SqliteStore:
         return [SourceRow(**dict(r)) for r in rows]
 
     @_locked
+    def list_citations(self) -> list[CitationRow]:
+        rows = self.conn.execute(
+            """
+            SELECT citation_key, title, authors, year
+            FROM papers
+            WHERE citation_key IS NOT NULL AND citation_key != ''
+            GROUP BY citation_key
+            ORDER BY COALESCE(year, 0) DESC, citation_key ASC
+            """
+        )
+        return [CitationRow(**dict(r)) for r in rows]
+
+    @_locked
     def paperpile_counts(self) -> PaperpileCounts:
         row = self.conn.execute(
             """
@@ -431,6 +458,22 @@ class SqliteStore:
             (_serialize_f32(embedding), limit),
         )
         return [_hit(r, -float(r["distance"])) for r in rows]
+
+    @_locked
+    def get_cached_verdict(self, cache_key: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT verdict_json FROM verification_cache WHERE cache_key = ?", (cache_key,)
+        ).fetchone()
+        return str(row["verdict_json"]) if row else None
+
+    @_locked
+    def set_cached_verdict(self, cache_key: str, verdict_json: str) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO verification_cache (cache_key, verdict_json, created_at) "
+            "VALUES (?, ?, ?)",
+            (cache_key, verdict_json, time.time()),
+        )
+        self.conn.commit()
 
     @_locked
     def close(self) -> None:

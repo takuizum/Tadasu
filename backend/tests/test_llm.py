@@ -43,7 +43,10 @@ def test_anthropic_forces_tool_and_parses_input():
     assert out == Out(answer="42")
     assert seen["tool_choice"] == {"type": "tool", "name": "submit"}
     assert seen["tools"][0]["input_schema"]["properties"]["answer"]["type"] == "string"
-    assert seen["system"] == "sys"
+    assert seen["tools"][0]["cache_control"] == {"type": "ephemeral"}
+    assert seen["system"] == [
+        {"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}
+    ]
 
 
 def test_ollama_sends_schema_format_and_parses_content():

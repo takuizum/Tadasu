@@ -31,7 +31,7 @@ class StructuredLLM(Protocol):
 
 
 class AnthropicLLM:
-    def __init__(self, model: str, client: AsyncAnthropic, max_tokens: int = 2048) -> None:
+    def __init__(self, model: str, client: AsyncAnthropic, max_tokens: int = 1024) -> None:
         self.model = model
         self.client = client
         self.max_tokens = max_tokens
@@ -40,13 +40,20 @@ class AnthropicLLM:
         msg = await self.client.messages.create(
             model=self.model,
             max_tokens=self.max_tokens,
-            system=system,
+            system=[
+                {
+                    "type": "text",
+                    "text": system,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
             messages=[{"role": "user", "content": prompt}],
             tools=[
                 {
                     "name": _TOOL_NAME,
                     "description": "Submit the final answer.",
                     "input_schema": output.model_json_schema(),
+                    "cache_control": {"type": "ephemeral"},
                 }
             ],
             tool_choice={"type": "tool", "name": _TOOL_NAME},

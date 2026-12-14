@@ -45,7 +45,7 @@ async def lifespan(app: FastAPI):
     app.state.paperpile_last_sync = None
     app.state.pipeline = Pipeline(
         Retriever(store, settings, app.state.http),
-        Verifier(settings),
+        Verifier(settings, store=store),
         settings.max_concurrent_claims,
     )
     yield

@@ -33,8 +33,27 @@ def _is_checkable(sentence: str) -> bool:
     s = sentence.strip()
     if len(s) < MIN_CLAIM_CHARS:
         return False
-    # Markdown headings, list markers alone, LaTeX structural commands, code fences
-    if s.startswith(("#", "```", "\\section", "\\begin", "\\end", "\\label")):
+    # Markdown headings, rules, LaTeX structural/comment lines, and code fences
+    if s.startswith(
+        (
+            "#",
+            "```",
+            "---",
+            "%",
+            "\\section",
+            "\\subsection",
+            "\\subsubsection",
+            "\\chapter",
+            "\\begin",
+            "\\end",
+            "\\label",
+            "\\usepackage",
+            "\\documentclass",
+            "\\maketitle",
+            "\\bibliography",
+            "\\includegraphics",
+        )
+    ):
         return False
     return True
 

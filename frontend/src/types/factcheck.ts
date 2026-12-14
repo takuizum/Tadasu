@@ -96,3 +96,10 @@ export interface PaperpileStatus {
   last_synced_at: number | null;
   last_sync: PaperpileSyncStats | null;
 }
+
+export interface CitationCandidate {
+  citation_key: string;
+  title: string;
+  authors: string | null;
+  year: number | null;
+}
