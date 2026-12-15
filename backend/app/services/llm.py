@@ -255,7 +255,7 @@ def describe_llm_error(
         if "context size" in detail or "context length" in detail:
             return (
                 f"LLM（{label}）に渡す文章と根拠が長すぎます。"
-                ".env の OLLAMA_NUM_CTX を増やすか、EVIDENCE_PER_SOURCE を減らしてください。"
+                "「設定」タブの「詳細設定」で、Ollama に渡せる長さを増やすか、根拠の件数を減らしてください。"
             )
         suffix = f": {detail}" if detail else "。"
         return f"Ollama リクエストエラー（HTTP {code}）{suffix}"

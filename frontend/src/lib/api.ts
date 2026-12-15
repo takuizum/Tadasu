@@ -1,5 +1,7 @@
 import type {
   CitationCandidate,
+  ConnectionTarget,
+  ConnectionTestResult,
   OllamaModels,
   PaperpileStatus,
   SettingsInfo,
@@ -66,6 +68,14 @@ export const updateSettings = (changes: SettingsUpdate) =>
     method: "PUT",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(changes),
+  });
+
+/** Try a service with a fixed sample and the given unsaved changes; nothing is saved */
+export const testConnection = (target: ConnectionTarget, changes: SettingsUpdate) =>
+  request<ConnectionTestResult>("/api/settings/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target, changes }),
   });
 
 export const getOllamaModels = () => request<OllamaModels>("/api/settings/ollama-models");

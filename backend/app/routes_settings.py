@@ -3,6 +3,7 @@
     GET /api/settings                → SettingsInfo (never contains API keys, only whether set)
     PUT /api/settings  (SettingsUpdate: only the changed fields) → SettingsInfo
     GET /api/settings/ollama-models  → OllamaModels
+    POST /api/settings/test (ConnectionTestRequest) → ConnectionTestResult; saves nothing
 
 Only the fields of `SettingsUpdate` can be changed here. Access control settings
 (ALLOWED_HOSTS, CORS_ORIGINS) and storage paths are left out on purpose.
@@ -22,14 +23,18 @@ from pydantic import ValidationError
 from app.config import Settings, get_settings
 from app.runtime import start_services, stop_background
 from app.schemas import (
+    ConnectionTestRequest,
+    ConnectionTestResult,
     EditableSettings,
     OllamaModels,
     SecretsSet,
     SettingsInfo,
     SettingsUpdate,
 )
+from app.services.connection_test import check_llm, check_search
 from app.services.embeddings import QWEN3_QUERY_PREFIX
 from app.services.env_file import update_env_file
+from app.services.retriever import Retriever
 
 router = APIRouter(prefix="/api/settings")
 
@@ -49,14 +54,15 @@ def _overridden() -> list[str]:
     return [f for f in SettingsUpdate.model_fields if f in env]
 
 
+def _editable(settings: Settings) -> EditableSettings:
+    values = {f: getattr(settings, f) for f in EditableSettings.model_fields}
+    return EditableSettings(**{f: str(v) if isinstance(v, Path) else v for f, v in values.items()})
+
+
 def _info(settings: Settings) -> SettingsInfo:
     return SettingsInfo(
-        values=EditableSettings(
-            **{
-                f: str(v) if isinstance(v := getattr(settings, f), Path) else v
-                for f in EditableSettings.model_fields
-            }
-        ),
+        values=_editable(settings),
+        defaults=_editable(Settings.model_construct()),
         secrets_set=SecretsSet(**{f: bool(getattr(settings, f)) for f in SecretsSet.model_fields}),
         overridden=_overridden(),
         env_path=str(env_path().resolve()),
@@ -116,6 +122,23 @@ def _with_embedding_defaults(values: dict[str, str], current: Settings) -> dict[
     return values
 
 
+async def _checked(update: SettingsUpdate) -> dict[str, str]:
+    values = await asyncio.to_thread(_clean, update)
+    if locked := sorted(set(values) & set(_overridden())):
+        names = "、".join(f.upper() for f in locked)
+        raise _bad(f"環境変数で指定されているため、画面からは変更できません: {names}")
+    return values
+
+
+def _build(values: dict[str, str]) -> Settings:
+    """The current settings with `values` on top. Nothing is saved."""
+    try:
+        return Settings(**values)
+    except ValidationError as e:
+        names = "、".join(str(err["loc"][0]).upper() for err in e.errors())
+        raise _bad(f"値が正しくありません: {names}") from None
+
+
 @router.get("", response_model=SettingsInfo)
 async def read_settings(request: Request) -> SettingsInfo:
     return _info(request.app.state.settings)
@@ -124,10 +147,7 @@ async def read_settings(request: Request) -> SettingsInfo:
 @router.put("", response_model=SettingsInfo)
 async def update_settings(body: SettingsUpdate, request: Request) -> SettingsInfo:
     state = request.app.state
-    values = await asyncio.to_thread(_clean, body)
-    if locked := sorted(set(values) & set(_overridden())):
-        names = "、".join(f.upper() for f in locked)
-        raise _bad(f"環境変数で指定されているため、画面からは変更できません: {names}")
+    values = await _checked(body)
     async with state.settings_lock:
         if not values:
             return _info(state.settings)
@@ -137,11 +157,7 @@ async def update_settings(body: SettingsUpdate, request: Request) -> SettingsInf
                 detail="Paperpile の同期中です。終わってからもう一度保存してください。",
             )
         values = _with_embedding_defaults(values, state.settings)
-        try:
-            Settings(**values)
-        except ValidationError as e:
-            names = "、".join(str(err["loc"][0]).upper() for err in e.errors())
-            raise _bad(f"値が正しくありません: {names}") from None
+        _build(values)
         try:
             await asyncio.to_thread(
                 update_env_file, env_path(), {k.upper(): v for k, v in values.items()}
@@ -156,6 +172,16 @@ async def update_settings(body: SettingsUpdate, request: Request) -> SettingsInf
         await stop_background(state)
         start_services(state, get_settings())
         return _info(state.settings)
+
+
+@router.post("/test", response_model=ConnectionTestResult)
+async def test_connection(body: ConnectionTestRequest, request: Request) -> ConnectionTestResult:
+    """Sends a fixed sample, never the manuscript. Keys left out are the saved ones."""
+    settings = _build(await _checked(body.changes))
+    if body.target == "search":
+        state = request.app.state
+        return await check_search(settings, Retriever(state.store, settings, http=state.http))
+    return await check_llm("strict" if body.target == "strict_llm" else "light", settings)
 
 
 @router.get("/ollama-models", response_model=OllamaModels)

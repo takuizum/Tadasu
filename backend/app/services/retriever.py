@@ -185,13 +185,16 @@ class Retriever:
     # ---- web ------------------------------------------------------------------------------
 
     async def _search_web(self, claim: Claim) -> list[Evidence]:
+        return await self.search_web(query_text(claim))
+
+    async def search_web(self, q: str) -> list[Evidence]:
         provider = self.settings.search_provider
         if provider == "none":
             return []
         if self.http is not None:
-            return await self._dispatch_web(self.http, provider, query_text(claim))
+            return await self._dispatch_web(self.http, provider, q)
         async with httpx.AsyncClient(timeout=15) as client:
-            return await self._dispatch_web(client, provider, query_text(claim))
+            return await self._dispatch_web(client, provider, q)
 
     async def _dispatch_web(
         self, client: httpx.AsyncClient, provider: str, q: str

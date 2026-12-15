@@ -169,6 +169,13 @@ class EditableSettings(BaseModel):
     search_provider: SearchProvider
     embedding_model: str | None
     reranker_model: str | None
+    # Fine tuning ("詳細設定")
+    vector_min_similarity: float
+    reranker_min_score: float
+    evidence_per_source: int
+    max_evidence: int
+    max_concurrent_claims: int
+    ollama_num_ctx: int
 
 
 class SecretsSet(BaseModel):
@@ -183,6 +190,7 @@ class SecretsSet(BaseModel):
 
 class SettingsInfo(BaseModel):
     values: EditableSettings
+    defaults: EditableSettings
     secrets_set: SecretsSet
     # Fields fixed by environment variables: editing .env would have no effect
     overridden: list[str]
@@ -206,11 +214,29 @@ class SettingsUpdate(BaseModel):
     search_provider: SearchProvider = "none"
     embedding_model: str | None = None
     reranker_model: str | None = None
+    vector_min_similarity: float = Field(default=0.4, ge=0, le=1)
+    reranker_min_score: float = Field(default=0.1, ge=0, le=1)
+    evidence_per_source: int = Field(default=5, ge=1, le=20)
+    max_evidence: int = Field(default=12, ge=1, le=40)
+    max_concurrent_claims: int = Field(default=4, ge=1, le=16)
+    ollama_num_ctx: int = Field(default=16384, ge=2048, le=262144)
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
     tavily_api_key: str | None = None
     semantic_scholar_api_key: str | None = None
     paperpile_bib_url: str | None = None
+
+
+class ConnectionTestRequest(BaseModel):
+    """Try the service with the values on the page, saved or not."""
+
+    target: Literal["strict_llm", "light_llm", "search"]
+    changes: SettingsUpdate = Field(default_factory=SettingsUpdate)
+
+
+class ConnectionTestResult(BaseModel):
+    ok: bool
+    message: str
 
 
 class OllamaModels(BaseModel):

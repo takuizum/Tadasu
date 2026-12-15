@@ -1,6 +1,8 @@
-import { type FormEvent, type ReactNode, useCallback, useEffect, useState } from "react";
-import { getOllamaModels, getSettings, updateSettings } from "../lib/api";
+import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
+import { getOllamaModels, getSettings, testConnection, updateSettings } from "../lib/api";
 import type {
+  ConnectionTarget,
+  ConnectionTestResult,
   EditableSettings,
   OllamaModels,
   SecretsSet,
@@ -32,6 +34,83 @@ const SECRET_LABEL: Record<keyof SecretsSet, string> = {
   paperpile_bib_url: "自動更新 BibTeX の URL（BibTeX ファイルが空のときに使う）",
 };
 
+/** Unsaved changes that matter for each connection test */
+const TEST_FIELDS: Record<ConnectionTarget, (keyof SettingsUpdate)[]> = {
+  strict_llm: [
+    "strict_llm_provider",
+    "strict_llm_model",
+    "anthropic_api_key",
+    "gemini_api_key",
+    "ollama_base_url",
+    "ollama_num_ctx",
+    "llm_timeout_seconds",
+  ],
+  light_llm: [
+    "light_llm_provider",
+    "light_llm_model",
+    "anthropic_api_key",
+    "gemini_api_key",
+    "ollama_base_url",
+    "ollama_num_ctx",
+    "llm_timeout_seconds",
+  ],
+  search: ["search_provider", "tavily_api_key", "semantic_scholar_api_key"],
+};
+
+/** Limits match SettingsUpdate in backend/app/schemas.py */
+const ADVANCED = [
+  {
+    name: "max_concurrent_claims",
+    label: "同時に照合する文の数",
+    min: 1,
+    max: 16,
+    step: 1,
+    hint: "増やすと速くなりますが、API の回数制限に当たりやすくなります。手元の Ollama では、増やしても速くならないことがあります。",
+  },
+  {
+    name: "evidence_per_source",
+    label: "1回の検索で集める根拠の件数",
+    min: 1,
+    max: 20,
+    step: 1,
+    hint: "減らすと速く安くなりますが、根拠を見落としやすくなります。",
+  },
+  {
+    name: "max_evidence",
+    label: "1つの文について LLM に渡す根拠の上限（件）",
+    min: 1,
+    max: 40,
+    step: 1,
+    hint: "増やすと LLM に送る量が増えます。Ollama では「渡せる長さ」も合わせて増やしてください。",
+  },
+  {
+    name: "ollama_num_ctx",
+    label: "Ollama に渡せる長さ（トークン）",
+    min: 2048,
+    max: 262144,
+    step: 1,
+    hint: "「長すぎます」と出るときに増やします。増やすとメモリを多く使います。",
+  },
+  {
+    name: "vector_min_similarity",
+    label: "ベクトル検索で捨てる類似度（0〜1、これ未満を捨てる）",
+    min: 0,
+    max: 1,
+    step: 0.01,
+    hint: "初期値は qwen3-embedding:0.6b で測った値です。0.5 以上にすると、関係のある根拠も捨てます。",
+  },
+  {
+    name: "reranker_min_score",
+    label: "リランカーで捨てる関連度（0〜1、これ未満を捨てる）",
+    min: 0,
+    max: 1,
+    step: 0.01,
+    hint: "上げると、文と矛盾する根拠まで捨てて誤りを見逃します。リランカーを使うときだけ効きます。",
+  },
+] as const;
+
+type NumberField = "llm_timeout_seconds" | (typeof ADVANCED)[number]["name"];
+
 export function SettingsPanel({ onSaved }: Props) {
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   // Only what the user changed; everything else is left alone on save
@@ -39,6 +118,13 @@ export function SettingsPanel({ onSaved }: Props) {
   const [ollama, setOllama] = useState<OllamaModels | null>(null);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+
+  const [tests, setTests] = useState<
+    Partial<Record<ConnectionTarget, "running" | ConnectionTestResult>>
+  >({});
+  // Raised by every edit, so the answer to an older test is not shown next to new values
+  const revision = useRef(0);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const loadModels = useCallback(async () => {
     try {
@@ -60,9 +146,18 @@ export function SettingsPanel({ onSaved }: Props) {
   }
 
   const form: EditableSettings = { ...info.values, ...edits };
+  const clearTests = () => {
+    revision.current += 1;
+    setTests({});
+  };
+  const unset = (field: keyof SettingsUpdate) => {
+    clearTests();
+    setEdits(({ [field]: _, ...rest }) => rest);
+  };
   const locked = (field: keyof SettingsUpdate) => info.overridden.includes(field);
   const set = <K extends keyof SettingsUpdate>(field: K, value: SettingsUpdate[K]) => {
     setMessage(null);
+    clearTests();
     setEdits((prev) => {
       const next = { ...prev, [field]: value };
       const saved = field in info.values ? info.values[field as keyof EditableSettings] : undefined;
@@ -89,6 +184,42 @@ export function SettingsPanel({ onSaved }: Props) {
     }
   };
 
+  const runTest = async (target: ConnectionTarget) => {
+    const current = ++revision.current;
+    const changes = Object.fromEntries(
+      Object.entries(edits).filter(([k]) =>
+        TEST_FIELDS[target].includes(k as keyof SettingsUpdate),
+      ),
+    ) as SettingsUpdate;
+    setTests({ [target]: "running" });
+    const result = await testConnection(target, changes).catch(
+      (e: Error): ConnectionTestResult => ({ ok: false, message: e.message }),
+    );
+    if (revision.current === current) setTests({ [target]: result });
+  };
+
+  const testButton = (target: ConnectionTarget, disabled: boolean, hint: string) => {
+    const state = tests[target];
+    return (
+      <div className="space-y-1">
+        <button
+          type="button"
+          onClick={() => void runTest(target)}
+          disabled={disabled || busy || Object.values(tests).includes("running")}
+          className="rounded border border-slate-300 bg-white px-2 py-1 text-xs hover:bg-slate-50 disabled:opacity-50"
+        >
+          {state === "running" ? "試しています…" : "接続を試す"}
+        </button>
+        <p className="text-xs text-slate-500">{hint}</p>
+        {state && state !== "running" && (
+          <p role="status" className={`text-xs ${state.ok ? "text-emerald-700" : "text-red-600"}`}>
+            {state.ok ? "✓" : "⚠"} {state.message}
+          </p>
+        )}
+      </div>
+    );
+  };
+
   const field = (name: keyof SettingsUpdate, label: string, control: ReactNode, hint?: ReactNode) => (
     <label className="block space-y-0.5">
       <span className="text-xs font-medium text-slate-700">{label}</span>
@@ -103,7 +234,7 @@ export function SettingsPanel({ onSaved }: Props) {
   );
 
   const text = (
-    name: Exclude<keyof EditableSettings, "paperpile_auto_sync" | "llm_timeout_seconds">,
+    name: Exclude<keyof EditableSettings, "paperpile_auto_sync" | NumberField>,
     label: string,
     options: { placeholder?: string; hint?: ReactNode; list?: string } = {},
   ) =>
@@ -124,6 +255,27 @@ export function SettingsPanel({ onSaved }: Props) {
       options.hint,
     );
 
+  const number = (
+    name: NumberField,
+    label: string,
+    range: { min: number; max: number; step: number | "any" },
+    hint: ReactNode,
+  ) =>
+    field(
+      name,
+      label,
+      <input
+        type="number"
+        {...range}
+        required
+        value={Number.isNaN(form[name]) ? "" : form[name]}
+        onChange={(e) => set(name, e.target.valueAsNumber)}
+        disabled={locked(name)}
+        className={INPUT}
+      />,
+      hint,
+    );
+
   const secret = (name: keyof SecretsSet, hint?: ReactNode) => {
     const removing = edits[name] === "";
     return (
@@ -138,7 +290,7 @@ export function SettingsPanel({ onSaved }: Props) {
               const value = e.target.value;
               if (value) return set(name, value);
               // Emptied by typing: back to "unchanged", not "remove"
-              setEdits(({ [name]: _, ...rest }) => rest);
+              unset(name);
             }}
             placeholder={
               removing
@@ -157,7 +309,7 @@ export function SettingsPanel({ onSaved }: Props) {
           <button
             type="button"
             onClick={() =>
-              removing ? setEdits(({ [name]: _, ...rest }) => rest) : set(name, "")
+              removing ? unset(name) : set(name, "")
             }
             className="text-xs text-slate-500 underline hover:text-red-600"
           >
@@ -222,21 +374,16 @@ export function SettingsPanel({ onSaved }: Props) {
             などの小さいモデルか、Claude・Gemini を試してください。
           </Note>
         )}
-        {field(
+        {number(
           "llm_timeout_seconds",
           "1回の照合を待つ上限（秒）",
-          <input
-            type="number"
-            min={5}
-            max={3600}
-            step="any"
-            required
-            value={Number.isNaN(form.llm_timeout_seconds) ? "" : form.llm_timeout_seconds}
-            onChange={(e) => set("llm_timeout_seconds", e.target.valueAsNumber)}
-            disabled={locked("llm_timeout_seconds")}
-            className={INPUT}
-          />,
+          { min: 5, max: 3600, step: "any" },
           "「タイムアウトしました」と出るときに延ばします。",
+        )}
+        {testButton(
+          "strict_llm",
+          !form.strict_llm_model,
+          "保存する前に試せます。決まった例文を1つ判定させるだけで、書いている文章は送りません。",
         )}
         <details>
           <summary className="cursor-pointer text-xs text-slate-600">
@@ -248,6 +395,7 @@ export function SettingsPanel({ onSaved }: Props) {
             </p>
             {provider("light_llm_provider")}
             {text("light_llm_model", "軽いモデル（空にすると使わない）", modelOptions(form.light_llm_provider))}
+            {testButton("light_llm", !form.light_llm_model, "軽いモデルを、同じ例文で試します。")}
           </div>
         </details>
       </Section>
@@ -306,6 +454,8 @@ export function SettingsPanel({ onSaved }: Props) {
         )}
         {form.search_provider === "tavily" && secret("tavily_api_key")}
         {form.search_provider === "semantic_scholar" && secret("semantic_scholar_api_key")}
+        {form.search_provider !== "none" &&
+          testButton("search", false, "決まった語句で1回検索します。書いている文章は送りません。")}
         {text("embedding_model", "埋め込みモデル（Ollama。空にすると、日本語の文に合う英語論文を見落としやすい）", {
           placeholder: "例: qwen3-embedding:0.6b",
           list: "ollama-models",
@@ -316,6 +466,36 @@ export function SettingsPanel({ onSaved }: Props) {
           hint: "関係のない根拠を捨てます。初回は約1GBのモデルを Hugging Face からダウンロードします。例のモデルは非商用ライセンスです。",
         })}
       </Section>
+
+      <details
+        open={advancedOpen}
+        onToggle={(e) => setAdvancedOpen(e.currentTarget.open)}
+        // The browser cannot point at a wrong value inside a closed section
+        onInvalidCapture={() => {
+          setAdvancedOpen(true);
+          setMessage({ ok: false, text: "「詳細設定」に正しくない値があります。" });
+        }}
+        className="rounded-lg border border-slate-200 bg-white p-3"
+      >
+        <summary className="cursor-pointer font-medium text-slate-800">詳細設定</summary>
+        <div className="mt-2 space-y-2">
+          <p className="text-xs text-slate-500">ふだんは初期値のままで使えます。</p>
+          {ADVANCED.map(({ name, label, min, max, step, hint }) => (
+            <div key={name}>
+              {number(name, label, { min, max, step }, hint)}
+              {form[name] !== info.defaults[name] && !locked(name) && (
+                <button
+                  type="button"
+                  onClick={() => set(name, info.defaults[name])}
+                  className="text-xs text-slate-500 underline"
+                >
+                  初期値（{info.defaults[name]}）に戻す
+                </button>
+              )}
+            </div>
+          ))}
+        </div>
+      </details>
 
       <div className="sticky bottom-0 -mx-3 space-y-1 border-t border-slate-200 bg-slate-50 px-3 py-2">
         <div className="flex items-center gap-2">
@@ -331,6 +511,7 @@ export function SettingsPanel({ onSaved }: Props) {
               type="button"
               onClick={() => {
                 setEdits({});
+                clearTests();
                 setMessage(null);
               }}
               className="text-xs text-slate-600 underline"

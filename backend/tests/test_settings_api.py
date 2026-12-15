@@ -3,10 +3,13 @@
 import io
 from pathlib import Path
 
+import httpx
 import pytest
 from dotenv import dotenv_values
 
-from app.config import get_settings
+from app.config import Settings, get_settings
+from app.schemas import SettingsUpdate
+from app.services import connection_test
 from app.services.embeddings import QWEN3_QUERY_PREFIX, query_prefix
 from app.services.env_file import update_env_file, updated_text
 
@@ -35,6 +38,11 @@ def env(client, tmp_path, monkeypatch) -> Path:
         "SEARCH_PROVIDER",
         "OLLAMA_BASE_URL",
         "LLM_TIMEOUT_SECONDS",
+        "MAX_CONCURRENT_CLAIMS",
+        "RERANKER_MIN_SCORE",
+        "VECTOR_MIN_SIMILARITY",
+        "MAX_EVIDENCE",
+        "OLLAMA_NUM_CTX",
     ):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / ".env"
@@ -206,3 +214,109 @@ def test_saving_waits_for_a_running_sync(client, env, monkeypatch):
 def test_ollama_models_when_not_running(client, env):
     client.put("/api/settings", json={"llm_timeout_seconds": 30})  # reload with the closed port
     assert client.get("/api/settings/ollama-models").json() == {"reachable": False, "models": []}
+
+
+# ---- advanced settings and connection test ----------------------------------------------
+
+
+def test_advanced_settings_are_saved_and_checked(client, env):
+    info = client.get("/api/settings").json()
+    assert info["defaults"]["max_evidence"] == 12 and info["defaults"]["ollama_num_ctx"] == 16384
+    r = client.put("/api/settings", json={"max_concurrent_claims": 2, "reranker_min_score": 0.05})
+    assert r.status_code == 200, r.text
+    assert read(env.read_text())["RERANKER_MIN_SCORE"] == "0.05"
+    assert client.app.state.settings.max_concurrent_claims == 2
+    assert r.json()["defaults"]["max_concurrent_claims"] == 4
+    before = env.read_text()
+    for bad in ({"vector_min_similarity": 1.5}, {"max_evidence": 0}, {"ollama_num_ctx": None}):
+        assert client.put("/api/settings", json=bad).status_code == 422
+    assert env.read_text() == before
+
+
+def test_defaults_and_limits_match_the_settings():
+    for name, field in SettingsUpdate.model_fields.items():
+        if field.metadata:  # numbers with limits
+            assert field.default == Settings.model_fields[name].default, name
+
+
+class SampleLLM:
+    def __init__(self, answer):
+        self.answer = answer
+        self.prompts = []
+
+    async def generate(self, system, prompt, output):
+        self.prompts.append(prompt)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return output(
+            status=self.answer,
+            rationale="",
+            probability=0.1,
+            rewrite_priority=0,
+            supporting_evidence=[],
+            suggestion=None,
+        )
+
+
+def run_test(client, target, **changes):
+    r = client.post("/api/settings/test", json={"target": target, "changes": changes})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+@pytest.mark.parametrize(
+    ("answer", "ok", "text"),
+    [
+        ("contradicted", True, "正しく判定"),
+        ("supported", True, "見分けられませんでした"),
+        (httpx.ConnectError("x"), False, "接続できません"),
+    ],
+)
+def test_llm_is_tried_with_unsaved_values(client, env, monkeypatch, answer, ok, text):
+    seen = []
+    llm = SampleLLM(answer)
+
+    def fake_make_llm(provider, model, settings):
+        seen.append((provider, model, settings.gemini_api_key))
+        return llm
+
+    monkeypatch.setattr(connection_test, "make_llm", fake_make_llm)
+    before = env.read_text()
+    result = run_test(
+        client,
+        "strict_llm",
+        strict_llm_provider="gemini",
+        strict_llm_model="m",
+        gemini_api_key="SECRET",
+    )
+    assert result["ok"] is ok and text in result["message"]
+    assert "SECRET" not in result["message"]
+    assert seen == [("gemini", "m", "SECRET")] and len(llm.prompts) == 1
+    assert env.read_text() == before  # nothing is saved
+
+
+def test_llm_test_without_model_or_key(client, env):
+    assert "モデル名" in run_test(client, "light_llm")["message"]
+    changes = {"strict_llm_provider": "anthropic", "strict_llm_model": "m"}
+    result = run_test(client, "strict_llm", **changes)
+    assert not result["ok"] and "APIキーが設定されていません" in result["message"]
+
+
+@pytest.mark.parametrize(
+    ("status", "ok", "text"), [(200, True, "1 件"), (401, False, "無効"), (432, False, "上限")]
+)
+def test_search_is_tried(client, env, monkeypatch, status, ok, text):
+    def handler(request):
+        assert request.headers["authorization"] == "Bearer KEY"
+        return httpx.Response(status, json={"results": [{"title": "t", "url": "https://x"}]})
+
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(client.app.state, "http", http)
+    result = run_test(client, "search", search_provider="tavily", tavily_api_key="KEY")
+    assert result["ok"] is ok and text in result["message"]
+
+
+def test_connection_test_respects_locked_fields(client, env, monkeypatch):
+    monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:9")
+    body = {"target": "strict_llm", "changes": {"ollama_base_url": "http://other:1"}}
+    assert client.post("/api/settings/test", json=body).status_code == 422

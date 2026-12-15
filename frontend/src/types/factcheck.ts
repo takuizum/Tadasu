@@ -152,6 +152,12 @@ export interface EditableSettings {
   search_provider: SearchProvider;
   embedding_model: string | null;
   reranker_model: string | null;
+  vector_min_similarity: number;
+  reranker_min_score: number;
+  evidence_per_source: number;
+  max_evidence: number;
+  max_concurrent_claims: number;
+  ollama_num_ctx: number;
 }
 
 /** Whether each secret has a value; the backend never sends the values */
@@ -165,6 +171,7 @@ export interface SecretsSet {
 
 export interface SettingsInfo {
   values: EditableSettings;
+  defaults: EditableSettings;
   secrets_set: SecretsSet;
   /** Fields fixed by environment variables */
   overridden: string[];
@@ -173,6 +180,13 @@ export interface SettingsInfo {
 
 /** Only changed fields are sent; "" clears a value */
 export type SettingsUpdate = Partial<EditableSettings> & { [K in keyof SecretsSet]?: string };
+
+export type ConnectionTarget = "strict_llm" | "light_llm" | "search";
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  message: string;
+}
 
 export interface OllamaModels {
   reachable: boolean;
