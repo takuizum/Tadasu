@@ -26,6 +26,14 @@ class Settings(BaseSettings):
     # 0.4 measured with qwen3-embedding:0.6b + query instruction on ~700-char chunks:
     # related claim/passage pairs scored 0.49-0.73, cross-topic pairs below that.
     vector_min_similarity: float = 0.4
+    # Relevance filter (local cross-encoder via fastembed). Unset model → no filtering.
+    # Evidence scoring below the threshold (0-1) is dropped; with nothing left, the LLM is
+    # not called and the claim stays "unverified". Kept low on purpose: rerankers score
+    # evidence that contradicts a claim as less relevant, so a high threshold drops exactly
+    # the evidence that exposes errors (measured in eval/README.md).
+    reranker_model: str | None = None
+    reranker_min_score: float = 0.1
+    reranker_cache_dir: Path = Path("data/models")
     # Where uploaded PDFs are kept (web pages are stored only as text in the DB)
     sources_dir: Path = Path("data/sources")
 

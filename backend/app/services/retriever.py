@@ -18,6 +18,7 @@ from app.config import Settings
 from app.db.sqlite_store import ChunkHit, SqliteStore
 from app.schemas import Claim, Evidence
 from app.services.embeddings import VectorIndex
+from app.services.reranker import Reranker
 
 log = logging.getLogger(__name__)
 
@@ -54,11 +55,16 @@ def fuse(rankings: list[list[ChunkHit]], limit: int) -> list[ChunkHit]:
 
 class Retriever:
     def __init__(
-        self, store: SqliteStore, settings: Settings, vectors: VectorIndex | None = None
+        self,
+        store: SqliteStore,
+        settings: Settings,
+        vectors: VectorIndex | None = None,
+        reranker: Reranker | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
         self.vectors = vectors
+        self.reranker = reranker
 
     async def retrieve(self, claim: Claim) -> list[Evidence]:
         query_vec = None
@@ -78,7 +84,25 @@ class Retriever:
                 log.warning("%s search failed: %s", name, result)
             else:
                 evidence.extend(result)
+        if self.reranker and evidence:
+            evidence = await self._rerank(claim, evidence)
         return evidence
+
+    async def _rerank(self, claim: Claim, evidence: list[Evidence]) -> list[Evidence]:
+        """Drop evidence the cross-encoder judges unrelated; best first, cited papers first."""
+        try:
+            scores = await self.reranker.score(query_text(claim), [e.snippet for e in evidence])
+        except Exception as e:  # model missing or broken: keep the unfiltered evidence
+            log.warning("reranking failed, evidence not filtered: %s", e)
+            return evidence
+        cited = set(claim.citation_keys)
+        kept = [
+            ev.model_copy(update={"score": round(s, 3)})
+            for ev, s in zip(evidence, scores, strict=True)
+            if s >= self.settings.reranker_min_score
+        ]
+        kept.sort(key=lambda ev: (ev.citation_key not in cited, -ev.score))
+        return kept
 
     # ---- local ----------------------------------------------------------------------------
 

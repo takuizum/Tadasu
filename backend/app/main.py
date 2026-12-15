@@ -28,6 +28,7 @@ from app.routes_sources import router as sources_router
 from app.schemas import CheckJob, CheckRequest
 from app.services.embeddings import VectorIndex, make_vector_index
 from app.services.pipeline import Pipeline
+from app.services.reranker import FastEmbedReranker, make_reranker
 from app.services.retriever import Retriever
 from app.services.verifier import Verifier
 
@@ -47,15 +48,21 @@ async def lifespan(app: FastAPI):
     app.state.http = httpx.AsyncClient(timeout=30)  # fetching user-added web sources
     vectors = make_vector_index(store, settings)
     app.state.vectors = vectors
+    reranker = make_reranker(settings)
     app.state.pipeline = Pipeline(
-        Retriever(store, settings, vectors), Verifier(settings), settings.max_concurrent_claims
+        Retriever(store, settings, vectors, reranker),
+        Verifier(settings),
+        settings.max_concurrent_claims,
     )
     # Embed chunks indexed without vectors (new model, CLI run without Ollama, ...) in the
     # background; until done, retrieval uses full text plus whatever vectors exist.
-    backfill = asyncio.create_task(_startup_backfill(vectors)) if vectors else None
+    background = [asyncio.create_task(_startup_backfill(vectors))] if vectors else []
+    # Load (and on first run, download) the reranker now rather than on the first check
+    if reranker:
+        background.append(asyncio.create_task(_warm_up_reranker(reranker)))
     yield
-    if backfill:
-        backfill.cancel()
+    for task in background:
+        task.cancel()
     await app.state.http.aclose()
     store.close()
 
@@ -69,6 +76,15 @@ async def _startup_backfill(vectors: VectorIndex) -> None:
         raise
     except Exception as e:
         log.warning("embedding backfill failed (vector search unavailable): %s", e)
+
+
+async def _warm_up_reranker(reranker: FastEmbedReranker) -> None:
+    try:
+        await reranker.warm_up()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        log.warning("reranker could not be loaded (evidence not filtered): %s", e)
 
 
 app = FastAPI(title="Tadasu", lifespan=lifespan)

@@ -3,7 +3,7 @@
 執筆中の文章（Markdown / LaTeX / プレーンテキスト）をリアルタイムにファクトチェックし、主張ごとの「裏付けステータス」と「書き直し推奨度」をエディタ上に可視化するローカル完結型Webアプリです。
 根拠ソースとして、Paperpile で管理しているローカル論文PDF、画面から追加したWebページ・PDF、Web/学術検索API（Tavily / Semantic Scholar）を照合します。
 
-> **開発初期段階です。** LLMによる照合・修正案生成（Anthropic / Ollama）とベクトル検索（Ollama の埋め込み）は実装済み。主張抽出はまだヒューリスティックです。`STRICT_LLM_MODEL` を設定しない場合、検証結果はすべて「未確認」になります。
+> **開発初期段階です。** LLMによる照合・修正案生成（Anthropic / Ollama）、ベクトル検索（Ollama の埋め込み）、リランカーによる根拠の絞り込みは実装済み。主張抽出はまだヒューリスティックです。`STRICT_LLM_MODEL` を設定しない場合、検証結果はすべて「未確認」になります。
 
 ## 構成
 
@@ -116,6 +116,23 @@ EMBEDDING_QUERY_PREFIX="Instruct: Given a claim from a paper, retrieve passages 
 - `VECTOR_MIN_SIMILARITY`（既定 0.4）より似ていない結果は捨てます。0.4 は qwen3-embedding:0.6b での実測値です。関連する主張と区画の組は 0.49〜0.73、分野の違う組はそれより低くなりました。0.5 にすると関連する根拠まで落ちることがありました。別のモデルを使う場合は調整してください。
 - 実測では、日本語の主張から英語の論文の該当箇所を見つけられました（全文検索だけでは見つからないケース）。
 
+## 根拠の絞り込み（リランカー）
+
+検索で見つかった根拠のうち、主張と関係のないものを LLM に渡す前に捨てます。手元の CPU で動く小さなモデル（クロスエンコーダ）が、主張と根拠の組を読んで関連度を出します。どの根拠も関係なければ、LLM を呼ばずに「未評価」にします。
+
+```bash
+# .env
+RERANKER_MODEL=jinaai/jina-reranker-v2-base-multilingual
+RERANKER_MIN_SCORE=0.1
+```
+
+- **ダウンロード:** 初回の起動時に、モデル（約1GB）を Hugging Face から `backend/data/models` にダウンロードします。以後は外部に接続しません。読み込みは裏で行い、1主張あたり数十ミリ秒で採点します。
+- **評価結果:** 正解付きの例文33件で比べました（`backend/eval/README.md`）。
+  - 小型の LLM（qwen3:4b）だけで照合すると、無関係な根拠を渡されて、正しいかもしれない文に色を付けることがありました（3件）。
+  - リランカーで先に絞ると、この余計なハイライトがなくなりました。LLM の呼び出しも約2割減りました。
+- **しきい値は低めに:** リランカーは、主張と矛盾する根拠を「関連が低い」と採点しがちです。しきい値を上げると、誤りを示す根拠まで捨てて見逃します。既定の 0.1 は実測で決めた値です。
+- **ライセンス:** `jina-reranker-v2-base-multilingual` は非商用ライセンス（CC BY-NC 4.0）です。商用で使う場合は `BAAI/bge-reranker-v2-m3-int8`（Apache-2.0、しきい値 0.01 程度）にしてください。評価では、bge は誤りを2件見逃しました。
+
 ## Webページ・PDFを資料として追加する
 
 右ペインの「資料」タブから追加できます。
@@ -167,6 +184,12 @@ cd backend && uv run pytest
 
 ```bash
 cd frontend && npm test
+```
+
+照合の精度は、正解付きの例文で測れます（`backend/eval/README.md`）。
+
+```bash
+cd backend && uv run python eval/run.py --llm ollama:qwen3:4b-instruct
 ```
 
 ## 今後の実装予定
