@@ -5,21 +5,30 @@ import json
 
 import httpx
 import httpx2  # the Anthropic SDK uses httpx2, not httpx
+import pytest
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel
 
-from app.services.llm import AnthropicLLM, OllamaLLM
+from app.services import llm as llm_module
+from app.services.llm import (
+    AnthropicLLM,
+    GeminiLLM,
+    LLMError,
+    OllamaLLM,
+    RefusalError,
+    describe_llm_error,
+)
+from app.services.verifier import VerdictOutput
 
 
 class Out(BaseModel):
     answer: str
 
 
-def test_anthropic_forces_tool_and_parses_input():
-    seen = {}
-
+def anthropic_llm(content, stop_reason, seen=None) -> AnthropicLLM:
     def handler(request: httpx2.Request) -> httpx2.Response:
-        seen.update(json.loads(request.content))
+        if seen is not None:
+            seen.update(json.loads(request.content))
         return httpx2.Response(
             200,
             json={
@@ -27,23 +36,59 @@ def test_anthropic_forces_tool_and_parses_input():
                 "type": "message",
                 "role": "assistant",
                 "model": "m",
-                "content": [
-                    {"type": "tool_use", "id": "t1", "name": "submit", "input": {"answer": "42"}}
-                ],
-                "stop_reason": "tool_use",
+                "content": content,
+                "stop_reason": stop_reason,
                 "stop_sequence": None,
                 "usage": {"input_tokens": 1, "output_tokens": 1},
             },
         )
 
-    client = AsyncAnthropic(
-        api_key="test", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
-    )
-    out = asyncio.run(AnthropicLLM("m", client).generate("sys", "q", Out))
+    http = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    return AnthropicLLM("m", AsyncAnthropic(api_key="test", http_client=http))
+
+
+def test_anthropic_uses_structured_output_and_skips_thinking():
+    seen = {}
+    content = [
+        {"type": "thinking", "thinking": "", "signature": "s"},
+        {"type": "text", "text": '{"answer": "42"}'},
+    ]
+    out = asyncio.run(anthropic_llm(content, "end_turn", seen).generate("sys", "q", Out))
     assert out == Out(answer="42")
-    assert seen["tool_choice"] == {"type": "tool", "name": "submit"}
-    assert seen["tools"][0]["input_schema"]["properties"]["answer"]["type"] == "string"
-    assert seen["system"] == "sys"
+    # Opus 5.5 / Sonnet 5.5 reject a forced tool call and sampling parameters with a 400
+    assert not {"tool_choice", "tools", "temperature", "top_p", "top_k"} & set(seen)
+    assert seen["output_config"]["format"]["type"] == "json_schema"
+    assert seen["system"] == [
+        {"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}
+    ]
+
+
+def test_anthropic_schema_has_no_unsupported_limits():
+    seen = {}
+    answer = {
+        "status": "supported",
+        "rationale": "r",
+        "probability": 0.9,
+        "rewrite_priority": 0,
+        "supporting_evidence": [1],
+        "suggestion": None,
+    }
+    llm = anthropic_llm([{"type": "text", "text": json.dumps(answer)}], "end_turn", seen)
+    assert asyncio.run(llm.generate("sys", "q", VerdictOutput)).status == "supported"
+    schema = seen["output_config"]["format"]["schema"]
+    assert schema["additionalProperties"] is False
+    assert set(schema["required"]) == set(answer)
+    assert not any({"minimum", "maximum"} & set(p) for p in schema["properties"].values())
+
+
+@pytest.mark.parametrize(
+    ("stop_reason", "message"), [("refusal", "断りました"), ("max_tokens", "構造化出力")]
+)
+def test_anthropic_unfinished_answer_is_an_error(stop_reason, message):
+    llm = anthropic_llm([{"type": "text", "text": '{"answer": "4'}], stop_reason)
+    with pytest.raises(LLMError) as e:
+        asyncio.run(llm.generate("sys", "q", Out))
+    assert message in describe_llm_error(e.value, "anthropic", "m")
 
 
 def test_ollama_sends_schema_format_and_parses_content():
@@ -57,4 +102,81 @@ def test_ollama_sends_schema_format_and_parses_content():
     out = asyncio.run(OllamaLLM("qwen", client).generate("sys", "q", Out))
     assert out == Out(answer="ok")
     assert seen["format"]["required"] == ["answer"] and seen["stream"] is False
+    assert seen["think"] is False
+    assert seen["options"] == {"temperature": 0, "num_ctx": 16384}
     assert seen["messages"][0] == {"role": "system", "content": "sys"}
+
+
+def gemini_llm(*responses: httpx.Response) -> tuple[GeminiLLM, list[httpx.Request]]:
+    """Answers with `responses` in turn."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return responses[len(seen) - 1]
+
+    client = httpx.AsyncClient(base_url="https://g", transport=httpx.MockTransport(handler))
+    return GeminiLLM("gemini-4-hydrogen", client, "KEY"), seen
+
+
+def gemini_answer(text='{"answer": "ok"}', reason="STOP") -> httpx.Response:
+    parts = [{"text": "let me think", "thought": True}, {"text": text}]
+    candidate = {"content": {"parts": parts}, "finishReason": reason}
+    return httpx.Response(200, json={"candidates": [candidate]})
+
+
+def test_gemini_request_and_answer_without_thoughts():
+    llm, seen = gemini_llm(gemini_answer())
+    assert asyncio.run(llm.generate("sys", "q", Out)) == Out(answer="ok")
+    [request] = seen
+    assert request.url == "https://g/v1beta/models/gemini-4-hydrogen:generateContent"
+    assert request.headers["x-goog-api-key"] == "KEY"
+    body = json.loads(request.content)
+    assert body["store"] is False
+    assert body["systemInstruction"]["parts"][0]["text"] == "sys"
+    fmt = body["generationConfig"]["responseFormat"]["text"]
+    assert fmt["mimeType"] == "APPLICATION_JSON" and fmt["schema"]["required"] == ["answer"]
+
+
+def test_gemini_model_name_cannot_change_the_path():
+    llm, seen = gemini_llm(gemini_answer(), gemini_answer())
+    llm.model = "models/gemini-x"  # as the API itself lists them
+    asyncio.run(llm.generate("sys", "q", Out))
+    llm.model = "../files?x="
+    asyncio.run(llm.generate("sys", "q", Out))
+    paths = [r.url.raw_path.decode() for r in seen]
+    assert paths[0] == "/v1beta/models/gemini-x:generateContent"
+    assert paths[1] == "/v1beta/models/..%2Ffiles%3Fx%3D:generateContent"
+
+
+def test_gemini_waits_as_told_when_rate_limited(monkeypatch):
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(llm_module.asyncio, "sleep", sleep)
+    info = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "17s"}
+    limited = httpx.Response(429, json={"error": {"code": 429, "details": [info]}})
+    llm, seen = gemini_llm(limited, httpx.Response(503, text="busy"), gemini_answer())
+    assert asyncio.run(llm.generate("sys", "q", Out)) == Out(answer="ok")
+    assert waits == [17.0, 2.0] and len(seen) == 3
+
+    info["retryDelay"] = "3600s"  # used up for the day: do not keep the user waiting
+    llm, seen = gemini_llm(httpx.Response(429, json={"error": {"details": [info]}}))
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(llm.generate("sys", "q", Out))
+    assert len(seen) == 1
+
+
+def test_gemini_blocked_or_unfinished_answers_are_errors():
+    blocked = httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}})
+    for response, expected in (
+        (blocked, RefusalError),
+        (gemini_answer(reason="RECITATION"), RefusalError),
+        (gemini_answer('{"answer": "o', "MAX_TOKENS"), LLMError),
+        (httpx.Response(200, json={}), LLMError),
+    ):
+        llm, _ = gemini_llm(response)
+        with pytest.raises(expected):
+            asyncio.run(llm.generate("sys", "q", Out))

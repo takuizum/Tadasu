@@ -10,9 +10,10 @@ import {
 } from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
+import { createCitationCompletionSource } from "../lib/citations";
 import { styleOf } from "../lib/confidence";
 import type { ManualRange } from "../lib/segments";
-import type { PlacedResult } from "../types/factcheck";
+import type { CitationCandidate, PlacedResult } from "../types/factcheck";
 import { renderClaimTooltip } from "./claimTooltip";
 
 export interface EditorHandle {
@@ -36,6 +37,7 @@ interface Props {
   /** Document text the result positions were computed against */
   sourceDoc: string;
   activeId: string | null;
+  citations?: CitationCandidate[];
   onChange(doc: string, sentenceEnded: boolean): void;
   onCursor(pos: number, hasSelection: boolean): void;
   /** Manual ranges after they were added, toggled, removed or moved by an edit */
@@ -172,6 +174,7 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
     results,
     sourceDoc,
     activeId,
+    citations = [],
     onChange,
     onCursor,
     onManualChange,
@@ -184,8 +187,11 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
   const viewRef = useRef<EditorView | null>(null);
   const callbacks = useRef({ onChange, onCursor, onManualChange, onApprove, onSave });
   callbacks.current = { onChange, onCursor, onManualChange, onApprove, onSave };
+  const citationsRef = useRef<CitationCandidate[]>(citations);
+  citationsRef.current = citations;
 
   useEffect(() => {
+    const citationAutocomplete = createCitationCompletionSource(() => citationsRef.current);
     const view = new EditorView({
       parent: hostRef.current!,
       state: EditorState.create({
@@ -193,6 +199,7 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
         extensions: [
           basicSetup,
           markdown(),
+          EditorState.languageData.of(() => [{ autocomplete: citationAutocomplete }]),
           EditorView.lineWrapping,
           decorationField,
           manualField,

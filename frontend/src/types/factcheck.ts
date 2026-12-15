@@ -40,6 +40,7 @@ export interface Evidence {
   title: string;
   snippet: string;
   url: string | null;
+  pdf_url: string | null;
   citation_key: string | null;
   score: number;
 }
@@ -54,6 +55,8 @@ export interface VerificationResult {
   probability: number | null;
   evidence: Evidence[];
   suggestion: string | null;
+  /** Set when checking failed (LLM or connection problem), as opposed to "no evidence" */
+  error: string | null;
 }
 
 // ---- frontend-only ----------------------------------------------------------------------
@@ -78,4 +81,123 @@ export interface SourceInfo {
   chunks: number;
   /** unix seconds */
   added_at: number;
+}
+
+// ---- Paperpile library status & sync (backend: schemas.PaperpileStatus) -----------------
+
+export interface PaperpileSyncStats {
+  indexed: number;
+  unchanged: number;
+  relinked: number;
+  bib_indexed: number;
+  removed: number;
+  failed: number;
+  unmatched: string[];
+}
+
+export interface PaperpileStatus {
+  configured: boolean;
+  auto_sync: boolean;
+  pdf_dir: string | null;
+  bib_source: string | null;
+  total_papers: number;
+  pdf_papers: number;
+  bib_only_papers: number;
+  linked_papers: number;
+  unmatched_pdfs: number;
+  total_chunks: number;
+  last_synced_at: number | null;
+  last_sync: PaperpileSyncStats | null;
+}
+
+export interface CitationCandidate {
+  citation_key: string;
+  title: string;
+  authors: string | null;
+  year: number | null;
+}
+
+// ---- system diagnostics (backend: schemas.SystemDiagnostics) ----------------------------
+
+export interface DiagnosticIssue {
+  level: "error" | "warning";
+  code: string;
+  message: string;
+}
+
+export interface SystemDiagnostics {
+  llm_configured: boolean;
+  llm_label: string | null;
+  has_any_sources: boolean;
+  local_sources_count: number;
+  search_provider: string;
+  issues: DiagnosticIssue[];
+}
+
+// ---- settings tab (backend: schemas.SettingsInfo / SettingsUpdate) ----------------------
+
+export type LLMProvider = "anthropic" | "gemini" | "ollama";
+export type SearchProvider = "none" | "tavily" | "semantic_scholar";
+
+export interface EditableSettings {
+  strict_llm_provider: LLMProvider;
+  strict_llm_model: string | null;
+  light_llm_provider: LLMProvider;
+  light_llm_model: string | null;
+  ollama_base_url: string;
+  llm_timeout_seconds: number;
+  paperpile_dir: string | null;
+  paperpile_bib: string | null;
+  paperpile_auto_sync: boolean;
+  search_provider: SearchProvider;
+  embedding_model: string | null;
+  reranker_model: string | null;
+  vector_min_similarity: number;
+  reranker_min_score: number;
+  evidence_per_source: number;
+  max_evidence: number;
+  max_concurrent_claims: number;
+  ollama_num_ctx: number;
+}
+
+/** Whether each secret has a value; the backend never sends the values */
+export interface SecretsSet {
+  anthropic_api_key: boolean;
+  gemini_api_key: boolean;
+  tavily_api_key: boolean;
+  semantic_scholar_api_key: boolean;
+  paperpile_bib_url: boolean;
+}
+
+export interface SettingsInfo {
+  values: EditableSettings;
+  defaults: EditableSettings;
+  secrets_set: SecretsSet;
+  /** Fields fixed by environment variables */
+  overridden: string[];
+  env_path: string;
+}
+
+/** Only changed fields are sent; "" clears a value */
+export type SettingsUpdate = Partial<EditableSettings> & { [K in keyof SecretsSet]?: string };
+
+export type ConnectionTarget = "strict_llm" | "light_llm" | "search";
+
+export interface ConnectionTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export interface ModelChoice {
+  id: string;
+  label: string;
+  /** For vector search; cannot answer */
+  embedding: boolean;
+}
+
+export interface ModelList {
+  ok: boolean;
+  models: ModelChoice[];
+  /** Why there is no list */
+  message: string | null;
 }

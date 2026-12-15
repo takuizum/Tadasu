@@ -6,6 +6,7 @@ Pages are chunked like PDFs; web chunks use page 0 ("no page").
 
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urlparse
@@ -17,7 +18,9 @@ import trafilatura
 from app.services.indexer import chunk_text
 
 MAX_BYTES = 30 * 1024 * 1024
-USER_AGENT = "Mozilla/5.0 (compatible; Tadasu/0.1; local fact-checker)"
+# Wikimedia and academic sites require a truthful client identifier with a project/contact URL
+# (Wikimedia returns HTTP 403 for `Mozilla/5.0 (compatible; ...)` strings lacking a URL).
+USER_AGENT = "Tadasu/0.1 (+https://github.com/takuizum/Tadasu)"
 
 
 class SourceError(Exception):
@@ -62,13 +65,18 @@ def pdf_to_source(data: bytes, fallback_title: str) -> ExtractedSource:
 
 
 def html_to_source(html: bytes | str, url: str) -> ExtractedSource:
-    text = trafilatura.extract(
-        html, url=url, include_comments=False, include_tables=True, favor_recall=True
-    )
+    try:
+        text = trafilatura.extract(
+            html, url=url, include_comments=False, include_tables=True, favor_recall=True
+        )
+        meta = trafilatura.extract_metadata(html, default_url=url)
+    except Exception as e:
+        raise SourceError(f"ページの解析に失敗しました: {e}") from e
     pages = [(0, chunk) for chunk in chunk_text(text or "")]
     if not pages:
-        raise SourceError("ページから本文を取り出せませんでした。")
-    meta = trafilatura.extract_metadata(html, default_url=url)
+        raise SourceError(
+            "ページから本文を取り出せませんでした（JavaScript描画専用ページの可能性があります）。"
+        )
     title = meta.title.strip() if meta and meta.title else url
     return ExtractedSource(title=title, pages=pages, url=url)
 
@@ -97,8 +105,8 @@ async def fetch_url(url: str, client: httpx.AsyncClient) -> ExtractedSource:
         ctype = r.headers.get("content-type", "").lower()
     data = bytes(buf)
     if "pdf" in ctype or data.startswith(b"%PDF"):
-        src = pdf_to_source(data, _name_from_url(final_url))
+        src = await asyncio.to_thread(pdf_to_source, data, _name_from_url(final_url))
         src.url = final_url
         return src
     # bytes, not str: lets trafilatura detect the charset (e.g. Shift_JIS pages)
-    return html_to_source(data, final_url)
+    return await asyncio.to_thread(html_to_source, data, final_url)

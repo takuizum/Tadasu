@@ -21,6 +21,7 @@ import re
 import sqlite3
 import struct
 import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -55,6 +56,8 @@ class PaperMeta:
     mtime: float = 0.0
     kind: SourceKind = "paperpile"
     url: str | None = None
+    doi: str | None = None
+    abstract: str | None = None
 
 
 @dataclass
@@ -69,20 +72,39 @@ class SourceRow:
 
 
 @dataclass
+class PaperpileCounts:
+    total_papers: int = 0
+    pdf_papers: int = 0
+    bib_only_papers: int = 0
+    linked_papers: int = 0
+    unmatched_pdfs: int = 0
+    total_chunks: int = 0
+
+
+@dataclass
+class CitationRow:
+    citation_key: str
+    title: str
+    authors: str | None
+    year: int | None
+
+
+@dataclass
 class ChunkHit:
     chunk_id: int
     paper_id: int
-    page: int  # 1-based PDF page; 0 for sources without pages (web pages)
+    page: int  # 1-based PDF page; 0 for sources without pages (web pages / BibTeX abstracts)
     text: str
     title: str
     citation_key: str | None
     score: float
     kind: SourceKind = "paperpile"
     url: str | None = None
+    path: str = ""
 
 
-_PAPER_COLS = "path, title, citation_key, authors, year, mtime, kind, url"
-_HIT_COLS = "c.id, c.paper_id, c.page, c.text, p.title, p.citation_key, p.kind, p.url"
+_PAPER_COLS = "path, title, citation_key, authors, year, mtime, kind, url, doi, abstract"
+_HIT_COLS = "c.id, c.paper_id, c.page, c.text, p.title, p.citation_key, p.kind, p.url, p.path"
 
 
 def _hit(r: sqlite3.Row, score: float) -> ChunkHit:
@@ -96,6 +118,7 @@ def _hit(r: sqlite3.Row, score: float) -> ChunkHit:
         score=score,
         kind=r["kind"],
         url=r["url"],
+        path=r["path"],
     )
 
 
@@ -105,6 +128,9 @@ class SqliteStore:
             Path(db_path).parent.mkdir(parents=True, exist_ok=True)
         self.conn = sqlite3.connect(str(db_path), check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
+        if str(db_path) != ":memory:":
+            self.conn.execute("PRAGMA journal_mode=WAL")
+            self.conn.execute("PRAGMA synchronous=NORMAL")
         self._lock = threading.RLock()
         self.vec_available = self._load_sqlite_vec()
         self._init_schema()
@@ -140,6 +166,11 @@ class SqliteStore:
                 text TEXT NOT NULL
             );
             CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(text, tokenize='trigram');
+            CREATE TABLE IF NOT EXISTS verification_cache (
+                cache_key TEXT PRIMARY KEY,
+                verdict_json TEXT NOT NULL,
+                created_at REAL NOT NULL
+            );
             """
         )
         # Migrations for databases created before user-added sources existed
@@ -150,6 +181,10 @@ class SqliteStore:
             )
         if "url" not in cols:
             self.conn.execute("ALTER TABLE papers ADD COLUMN url TEXT")
+        if "doi" not in cols:
+            self.conn.execute("ALTER TABLE papers ADD COLUMN doi TEXT")
+        if "abstract" not in cols:
+            self.conn.execute("ALTER TABLE papers ADD COLUMN abstract TEXT")
         self.conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         self.conn.commit()
 
@@ -243,16 +278,44 @@ class SqliteStore:
         return PaperMeta(**dict(row)) if row else None
 
     @_locked
+    def get_paper_by_id(self, paper_id: int) -> PaperMeta | None:
+        row = self.conn.execute(
+            f"SELECT {_PAPER_COLS} FROM papers WHERE id = ?", (paper_id,)
+        ).fetchone()
+        return PaperMeta(**dict(row)) if row else None
+
+    @_locked
+    def list_papers_by_kind(self, kind: SourceKind = "paperpile") -> list[tuple[int, PaperMeta]]:
+        rows = self.conn.execute(
+            f"SELECT id, {_PAPER_COLS} FROM papers WHERE kind = ?", (kind,)
+        ).fetchall()
+        return [(r["id"], PaperMeta(**{k: r[k] for k in r.keys() if k != "id"})) for r in rows]
+
+    @_locked
     def update_paper_meta(self, meta: PaperMeta) -> None:
         """Update bibliographic fields only (PDF unchanged, so chunks are kept)."""
         self.conn.execute(
-            "UPDATE papers SET citation_key=?, title=?, authors=?, year=? WHERE path=?",
-            (meta.citation_key, meta.title, meta.authors, meta.year, meta.path),
+            "UPDATE papers SET citation_key=?, title=?, authors=?, year=?, url=?, doi=?, "
+            "abstract=? WHERE path=?",
+            (
+                meta.citation_key,
+                meta.title,
+                meta.authors,
+                meta.year,
+                meta.url,
+                meta.doi,
+                meta.abstract,
+                meta.path,
+            ),
         )
         self.conn.commit()
 
     @_locked
-    def upsert_paper(self, meta: PaperMeta, pages: list[tuple[int, str]]) -> int:
+    def upsert_paper(
+        self,
+        meta: PaperMeta,
+        pages: list[tuple[int, str]],
+    ) -> int:
         """Replace a paper and all its chunks. `pages` is [(page_number, chunk_text), ...]."""
         cur = self.conn.cursor()
         values = (
@@ -263,6 +326,8 @@ class SqliteStore:
             meta.mtime,
             meta.kind,
             meta.url,
+            meta.doi,
+            meta.abstract,
         )
         row = cur.execute("SELECT id FROM papers WHERE path = ?", (meta.path,)).fetchone()
         if row:
@@ -270,13 +335,13 @@ class SqliteStore:
             self._delete_chunks(paper_id)
             cur.execute(
                 "UPDATE papers SET citation_key=?, title=?, authors=?, year=?, mtime=?, kind=?, "
-                "url=? WHERE id=?",
+                "url=?, doi=?, abstract=? WHERE id=?",
                 (*values, paper_id),
             )
         else:
             cur.execute(
-                "INSERT INTO papers (citation_key, title, authors, year, mtime, kind, url, path) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT INTO papers (citation_key, title, authors, year, mtime, kind, url, doi, "
+                "abstract, path) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (*values, meta.path),
             )
             paper_id = cur.lastrowid
@@ -332,6 +397,101 @@ class SqliteStore:
         return [SourceRow(**dict(r)) for r in rows]
 
     @_locked
+    def list_citations(self) -> list[CitationRow]:
+        rows = self.conn.execute(
+            """
+            SELECT citation_key, title, authors, year
+            FROM papers
+            WHERE citation_key IS NOT NULL AND citation_key != ''
+            GROUP BY citation_key
+            ORDER BY COALESCE(year, 0) DESC, citation_key ASC
+            """
+        )
+        return [CitationRow(**dict(r)) for r in rows]
+
+    @_locked
+    def paperpile_counts(self) -> PaperpileCounts:
+        row = self.conn.execute(
+            """
+            SELECT
+                COUNT(*) AS total_papers,
+                COALESCE(SUM(CASE WHEN path NOT LIKE 'bib:%' THEN 1 ELSE 0 END), 0) AS pdf_papers,
+                COALESCE(SUM(CASE WHEN path LIKE 'bib:%' THEN 1 ELSE 0 END), 0) AS bib_only_papers,
+                COALESCE(
+                    SUM(CASE WHEN citation_key IS NOT NULL THEN 1 ELSE 0 END), 0
+                ) AS linked_papers,
+                COALESCE(
+                    SUM(CASE WHEN path NOT LIKE 'bib:%' AND citation_key IS NULL THEN 1 ELSE 0 END),
+                    0
+                ) AS unmatched_pdfs
+            FROM papers
+            WHERE kind = 'paperpile'
+            """
+        ).fetchone()
+        chunks_row = self.conn.execute(
+            """
+            SELECT COUNT(c.id) AS total_chunks
+            FROM chunks c JOIN papers p ON p.id = c.paper_id
+            WHERE p.kind = 'paperpile'
+            """
+        ).fetchone()
+        return PaperpileCounts(
+            total_papers=row["total_papers"],
+            pdf_papers=row["pdf_papers"],
+            bib_only_papers=row["bib_only_papers"],
+            linked_papers=row["linked_papers"],
+            unmatched_pdfs=row["unmatched_pdfs"],
+            total_chunks=chunks_row["total_chunks"],
+        )
+
+    @_locked
+    def get_fallback_chunks(self, citation_key: str, limit: int = 2) -> list[ChunkHit]:
+        """Return abstract / opening chunks of a cited paper when lexical FTS finds no hit."""
+        if limit <= 0:
+            return []
+        hits: list[ChunkHit] = []
+        papers = self.conn.execute(
+            "SELECT id, title, citation_key, kind, url, path, abstract "
+            "FROM papers WHERE citation_key = ?",
+            (citation_key,),
+        ).fetchall()
+        for p in papers:
+            is_pdf = not str(p["path"]).startswith("bib:")
+            if p["abstract"] and is_pdf:
+                hits.append(
+                    ChunkHit(
+                        chunk_id=-int(p["id"]),
+                        paper_id=p["id"],
+                        page=1 if p["kind"] in ("paperpile", "pdf") else 0,
+                        text=p["abstract"],
+                        title=p["title"],
+                        citation_key=p["citation_key"],
+                        score=0.0,
+                        kind=p["kind"],
+                        url=p["url"],
+                        path=p["path"],
+                    )
+                )
+            remaining = limit - len(hits)
+            if remaining <= 0:
+                break
+            rows = self.conn.execute(
+                f"""
+                SELECT {_HIT_COLS}
+                FROM chunks c
+                JOIN papers p ON p.id = c.paper_id
+                WHERE c.paper_id = ?
+                ORDER BY c.page ASC, c.id ASC
+                LIMIT ?
+                """,
+                (p["id"], remaining),
+            )
+            hits.extend(_hit(r, 0.0) for r in rows)
+            if len(hits) >= limit:
+                break
+        return hits[:limit]
+
+    @_locked
     def search_fts(
         self, query: str, limit: int = 5, citation_key: str | None = None
     ) -> list[ChunkHit]:
@@ -360,23 +520,50 @@ class SqliteStore:
     ) -> list[ChunkHit]:
         if not self._vec_table_exists():
             return []
-        # KNN picks k nearest first and filters after, so over-fetch when filtering by paper
-        k = limit if citation_key is None else max(limit * 20, 200)
-        sql = f"""
+        if citation_key:
+            # Scan just the cited paper: a library-wide KNN could miss it entirely
+            rows = self.conn.execute(
+                f"""
+                SELECT {_HIT_COLS}, vec_distance_cosine(v.embedding, ?) AS distance
+                FROM chunks c
+                JOIN papers p ON p.id = c.paper_id
+                JOIN chunks_vec v ON v.rowid = c.id
+                WHERE p.citation_key = ?
+                ORDER BY distance
+                LIMIT ?
+                """,
+                (_serialize_f32(embedding), citation_key, limit),
+            )
+            return [_hit(r, 1.0 - float(r["distance"])) for r in rows]
+        rows = self.conn.execute(
+            f"""
             SELECT {_HIT_COLS}, v.distance
             FROM chunks_vec v
             JOIN chunks c ON c.id = v.rowid
             JOIN papers p ON p.id = c.paper_id
             WHERE v.embedding MATCH ? AND k = ?
-        """
-        params: list[object] = [_serialize_f32(embedding), k]
-        if citation_key:
-            sql += " AND p.citation_key = ?"
-            params.append(citation_key)
-        sql += " ORDER BY v.distance LIMIT ?"
-        params.append(limit)
+            ORDER BY v.distance
+            """,
+            (_serialize_f32(embedding), limit),
+        )
         # cosine distance: 0 = same direction; score = similarity
-        return [_hit(r, 1.0 - float(r["distance"])) for r in self.conn.execute(sql, params)]
+        return [_hit(r, 1.0 - float(r["distance"])) for r in rows]
+
+    @_locked
+    def get_cached_verdict(self, cache_key: str) -> str | None:
+        row = self.conn.execute(
+            "SELECT verdict_json FROM verification_cache WHERE cache_key = ?", (cache_key,)
+        ).fetchone()
+        return str(row["verdict_json"]) if row else None
+
+    @_locked
+    def set_cached_verdict(self, cache_key: str, verdict_json: str) -> None:
+        self.conn.execute(
+            "INSERT OR REPLACE INTO verification_cache (cache_key, verdict_json, created_at) "
+            "VALUES (?, ?, ?)",
+            (cache_key, verdict_json, time.time()),
+        )
+        self.conn.commit()
 
     @_locked
     def close(self) -> None:

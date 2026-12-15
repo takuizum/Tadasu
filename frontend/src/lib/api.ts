@@ -1,13 +1,31 @@
-import type { SourceInfo } from "../types/factcheck";
+import type {
+  CitationCandidate,
+  ConnectionTarget,
+  ConnectionTestResult,
+  LLMProvider,
+  ModelList,
+  PaperpileStatus,
+  SettingsInfo,
+  SettingsUpdate,
+  SourceInfo,
+  SystemDiagnostics,
+} from "../types/factcheck";
 
 /** fetch that throws with the backend's `detail` message on non-2xx responses. */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch {
+    throw new Error("サーバーに接続できませんでした（サーバーが起動しているか確認してください）。");
+  }
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {
       const body = await res.json();
       if (typeof body.detail === "string") detail = body.detail;
+      // FastAPI's own validation errors are a list of English messages
+      else if (Array.isArray(body.detail)) detail = "入力内容が正しくありません。";
     } catch {
       // non-JSON error body: keep the status text
     }
@@ -34,3 +52,37 @@ export const uploadPdfSource = (file: File) =>
 
 export const deleteSource = (id: number) =>
   request<void>(`/api/sources/${id}`, { method: "DELETE" });
+
+export const getPaperpileStatus = () => request<PaperpileStatus>("/api/papers/status");
+
+export const syncPaperpile = () =>
+  request<PaperpileStatus>("/api/papers/sync", { method: "POST" });
+
+export const listCitations = () => request<CitationCandidate[]>("/api/papers/citations");
+
+export const getDiagnostics = () => request<SystemDiagnostics>("/api/diagnostics");
+
+export const getSettings = () => request<SettingsInfo>("/api/settings");
+
+export const updateSettings = (changes: SettingsUpdate) =>
+  request<SettingsInfo>("/api/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
+  });
+
+/** Try a service with a fixed sample and the given unsaved changes; nothing is saved */
+export const testConnection = (target: ConnectionTarget, changes: SettingsUpdate) =>
+  request<ConnectionTestResult>("/api/settings/test", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ target, changes }),
+  });
+
+/** Models the service offers, with the given unsaved changes (key, URL) */
+export const listModels = (provider: LLMProvider, changes: SettingsUpdate) =>
+  request<ModelList>("/api/settings/models", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider, changes }),
+  });

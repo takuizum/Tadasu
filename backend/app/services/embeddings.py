@@ -21,6 +21,12 @@ from app.db.sqlite_store import SqliteStore
 log = logging.getLogger(__name__)
 
 BATCH_SIZE = 32
+RETRY_SECONDS = 30
+
+# Retrieval with qwen3-embedding is better with this in front of the query
+QWEN3_QUERY_PREFIX = (
+    "Instruct: Given a claim from a paper, retrieve passages that support or refute it\nQuery: "
+)
 
 
 class Embedder(Protocol):
@@ -58,6 +64,13 @@ class OllamaEmbedder:
         return vectors
 
 
+def query_prefix(settings: Settings) -> str:
+    if settings.embedding_query_prefix is not None:
+        return settings.embedding_query_prefix
+    is_qwen3 = (settings.embedding_model or "").startswith("qwen3-embedding")
+    return QWEN3_QUERY_PREFIX if is_qwen3 else ""
+
+
 def make_embedder(settings: Settings) -> Embedder | None:
     if settings.embedding_provider == "none" or not settings.embedding_model:
         return None
@@ -67,7 +80,7 @@ def make_embedder(settings: Settings) -> Embedder | None:
     return OllamaEmbedder(
         settings.embedding_model,
         client,
-        query_prefix=settings.embedding_query_prefix,
+        query_prefix=query_prefix(settings),
         document_prefix=settings.embedding_document_prefix,
     )
 
@@ -121,3 +134,22 @@ def make_vector_index(store: SqliteStore, settings: Settings) -> VectorIndex | N
         log.warning("sqlite-vec could not be loaded: vector search is disabled")
         return None
     return VectorIndex(store, embedder)
+
+
+async def backfill_in_background(vectors: VectorIndex) -> None:
+    """`backfill` for fire-and-forget tasks: until it succeeds, search is full text only.
+
+    Retries, so vector search starts by itself once Ollama is started or the model pulled.
+    """
+    warned = False
+    while True:
+        try:
+            n = await vectors.backfill()
+            if n:
+                log.info("embedded %d chunks with %s", n, vectors.embedder.model)
+            return
+        except Exception as e:
+            if not warned:
+                log.warning("embedding failed, full-text search only until it works: %s", e)
+                warned = True
+        await asyncio.sleep(RETRY_SECONDS)

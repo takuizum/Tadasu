@@ -1,15 +1,19 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorPane, type EditorHandle } from "./components/EditorPane";
 import { InspectorPane } from "./components/InspectorPane";
+import { NoticeBanner } from "./components/NoticeBanner";
 import { ReviewPanel } from "./components/ReviewPanel";
+import { SettingsPanel } from "./components/SettingsPanel";
 import { SourcesPanel } from "./components/SourcesPanel";
 import { type Scope, StatusBar } from "./components/StatusBar";
 import { approvalKey, useFactCheck } from "./hooks/useFactCheck";
+import { getDiagnostics, listCitations } from "./lib/api";
 import { isFlagged } from "./lib/confidence";
 import { loadDocument, saveDocument } from "./lib/documentStore";
 import { type FileHandle, openTextFile, saveTextFile } from "./lib/fileAccess";
+import { buildNotices } from "./lib/notices";
 import type { ManualRange } from "./lib/segments";
-import type { PlacedResult } from "./types/factcheck";
+import type { CitationCandidate, PlacedResult, SystemDiagnostics } from "./types/factcheck";
 
 const APPROVED_STORAGE_KEY = "tadasu.approved";
 
@@ -49,7 +53,8 @@ export default function App() {
   const [scope, setScope] = useState<Scope>("all");
   const [showAll, setShowAll] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [tab, setTab] = useState<"results" | "review" | "sources">("results");
+  const [citations, setCitations] = useState<CitationCandidate[]>([]);
+  const [tab, setTab] = useState<"results" | "review" | "sources" | "settings">("results");
   const [manual, setManual] = useState<ManualRange[]>(restored.manual);
   // Claim texts the user marked OK; kept across reloads
   const [approved, setApproved] = useState<ReadonlySet<string>>(loadApproved);
@@ -134,10 +139,46 @@ export default function App() {
     if (editorRef.current?.addManualFromSelection()) setTab("results");
   };
 
+  const reloadCitations = useCallback(async () => {
+    try {
+      setCitations(await listCitations());
+    } catch {
+      // Non-fatal: editor continues working without citation autocomplete
+    }
+  }, []);
+
+  useEffect(() => {
+    void reloadCitations();
+  }, [reloadCitations]);
+
   const onChange = useCallback((next: string, ended: boolean) => {
     setDoc(next);
     setSentenceEnded(ended);
   }, []);
+
+  // Asked again after every check, so a stopped Ollama shows up (and goes away) by itself
+  const [diagnostics, setDiagnostics] = useState<SystemDiagnostics | null>(null);
+  const reloadDiagnostics = useCallback(async () => {
+    try {
+      setDiagnostics(await getDiagnostics());
+    } catch {
+      // Server not reachable: the status bar reports that when a check fails
+    }
+  }, []);
+  useEffect(() => {
+    if (status !== "checking") void reloadDiagnostics();
+  }, [status, reloadDiagnostics]);
+  const notices = useMemo(() => buildNotices(diagnostics, results), [diagnostics, results]);
+
+  const retry = useCallback(() => {
+    void reloadDiagnostics();
+    recheckAll();
+  }, [reloadDiagnostics, recheckAll]);
+
+  const onSourcesChanged = useCallback(() => {
+    void reloadCitations();
+    retry();
+  }, [reloadCitations, retry]);
 
   const visible = useMemo(() => {
     // Results are only positionally accurate for sourceDoc; cursor filtering is best effort
@@ -200,6 +241,7 @@ export default function App() {
             results={results}
             sourceDoc={sourceDoc}
             activeId={activeId}
+            citations={citations}
             onChange={onChange}
             onCursor={onCursor}
             onManualChange={setManual}
@@ -215,6 +257,7 @@ export default function App() {
                 ["results", "検証結果"],
                 ["review", `手動・確認済み (${manual.length}/${approved.size})`],
                 ["sources", "資料"],
+                ["settings", "設定"],
               ] as const
             ).map(([key, label]) => (
               <button
@@ -235,6 +278,13 @@ export default function App() {
             {tab === "results" ? (
               <InspectorPane
                 results={visible}
+                banner={
+                  <NoticeBanner
+                    notices={notices}
+                    onRetry={retry}
+                    onOpenSettings={() => setTab("settings")}
+                  />
+                }
                 activeId={activeId}
                 showAll={showAll}
                 onShowAllChange={setShowAll}
@@ -254,8 +304,10 @@ export default function App() {
                 onReveal={(pos) => editorRef.current?.reveal(pos)}
                 onRevoke={revoke}
               />
+            ) : tab === "settings" ? (
+              <SettingsPanel onSaved={retry} />
             ) : (
-              <SourcesPanel onChanged={recheckAll} />
+              <SourcesPanel onChanged={onSourcesChanged} />
             )}
           </div>
         </aside>
@@ -265,6 +317,9 @@ export default function App() {
         error={error}
         probabilities={results.map((r) => r.probability)}
         approved={approved.size}
+        llmLabel={diagnostics?.llm_label}
+        problems={notices.length}
+        onShowProblems={() => setTab("results")}
         scope={scope}
         onScopeChange={setScope}
       />

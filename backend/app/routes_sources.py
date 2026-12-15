@@ -68,6 +68,30 @@ async def list_sources(request: Request) -> list[SourceInfo]:
     return [_info(r) for r in _store(request).list_sources()]
 
 
+def _describe_url_fetch_error(exc: httpx.HTTPError) -> str:
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        if code in (401, 403):
+            return (
+                f"アクセスが拒否されました（HTTP {code}）。ログインが必要なページや自動取得を"
+                "制限しているサイトの可能性があります（PDFの場合は保存して「PDFファイルを選択して追加」から登録できます）。"
+            )
+        if code == 404:
+            return "ページが見つかりませんでした（HTTP 404）。URLを確認してください。"
+        if code == 429:
+            return "アクセス集中のため一時的に制限されました（HTTP 429）。しばらく待ってから再試行してください。"
+        if code >= 500:
+            return f"取得先サイトのサーバーエラーです（HTTP {code}）。しばらく待ってから再試行してください。"
+        return f"取得に失敗しました（HTTP {code}）。"
+    if isinstance(exc, httpx.TimeoutException):
+        return "ページの取得がタイムアウトしました。サイトが応答していないかファイルが大きすぎる可能性があります。"
+    if isinstance(exc, httpx.ConnectError):
+        return (
+            "サイトに接続できませんでした。URLに誤りがないか、ネットワーク接続を確認してください。"
+        )
+    return f"取得に失敗しました（{type(exc).__name__}）。"
+
+
 @router.post("/url", response_model=SourceInfo)
 async def add_url(body: AddUrlRequest, request: Request) -> SourceInfo:
     client: httpx.AsyncClient = request.app.state.http
@@ -75,12 +99,8 @@ async def add_url(body: AddUrlRequest, request: Request) -> SourceInfo:
         src = await fetch_url(body.url, client)
     except SourceError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
-    except httpx.HTTPStatusError as e:
-        raise HTTPException(
-            status_code=502, detail=f"取得に失敗しました（HTTP {e.response.status_code}）。"
-        ) from e
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=502, detail=f"取得に失敗しました: {e}") from e
+        raise HTTPException(status_code=502, detail=_describe_url_fetch_error(e)) from e
     assert src.url
     return await _save(_store(request), request.app.state.vectors, src, src.url, "web")
 

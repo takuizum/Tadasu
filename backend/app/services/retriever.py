@@ -36,6 +36,13 @@ def query_text(claim: Claim) -> str:
     return _CITATION_MARKUP_RE.sub("", claim.text).strip()
 
 
+def _pdf_url(hit: ChunkHit) -> str | None:
+    if hit.kind not in ("paperpile", "pdf") or not hit.path or hit.path.startswith("bib:"):
+        return None
+    base = f"/api/papers/{hit.paper_id}/pdf"
+    return f"{base}#page={hit.page}" if hit.page > 0 else base
+
+
 def fuse(rankings: list[list[ChunkHit]], limit: int) -> list[ChunkHit]:
     """Reciprocal Rank Fusion: a chunk ranked high by either method, or by both, wins."""
     scores: dict[int, float] = {}
@@ -53,6 +60,19 @@ def fuse(rankings: list[list[ChunkHit]], limit: int) -> list[ChunkHit]:
     return out
 
 
+def cap_evidence(evidence: list[Evidence], cited: list[str], limit: int) -> list[Evidence]:
+    """At most `limit` items, in the same order, taken evenly from each cited paper, the rest
+    of the library and the web, so that the first citation cannot crowd out the others."""
+    taken: dict[str, int] = {}
+    turn: list[int] = []  # 0 = best of its group, 1 = second best, ...
+    for ev in evidence:
+        group = f"cited:{ev.citation_key}" if ev.citation_key in cited else ev.source
+        turn.append(taken.get(group, 0))
+        taken[group] = turn[-1] + 1
+    keep = set(sorted(range(len(evidence)), key=lambda i: turn[i])[:limit])
+    return [ev for i, ev in enumerate(evidence) if i in keep]
+
+
 class Retriever:
     def __init__(
         self,
@@ -60,11 +80,13 @@ class Retriever:
         settings: Settings,
         vectors: VectorIndex | None = None,
         reranker: Reranker | None = None,
+        http: httpx.AsyncClient | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
         self.vectors = vectors
         self.reranker = reranker
+        self.http = http
 
     async def retrieve(self, claim: Claim) -> list[Evidence]:
         query_vec = None
@@ -86,20 +108,28 @@ class Retriever:
                 evidence.extend(result)
         if self.reranker and evidence:
             evidence = await self._rerank(claim, evidence)
-        return evidence
+        return cap_evidence(evidence, claim.citation_keys, self.settings.max_evidence)
 
     async def _rerank(self, claim: Claim, evidence: list[Evidence]) -> list[Evidence]:
-        """Drop evidence the cross-encoder judges unrelated; best first, cited papers first."""
+        """Drop evidence the cross-encoder judges unrelated; best first, cited papers first.
+
+        The best passage of each cited paper is always kept: the author says it is relevant,
+        and one that contradicts the claim scores low exactly when it matters most.
+        """
         try:
             scores = await self.reranker.score(query_text(claim), [e.snippet for e in evidence])
         except Exception as e:  # model missing or broken: keep the unfiltered evidence
             log.warning("reranking failed, evidence not filtered: %s", e)
             return evidence
         cited = set(claim.citation_keys)
+        best = {
+            key: max((s for ev, s in zip(evidence, scores, strict=True) if ev.citation_key == key))
+            for key in cited & {ev.citation_key for ev in evidence}
+        }
         kept = [
             ev.model_copy(update={"score": round(s, 3)})
             for ev, s in zip(evidence, scores, strict=True)
-            if s >= self.settings.reranker_min_score
+            if s >= self.settings.reranker_min_score or s == best.get(ev.citation_key)
         ]
         kept.sort(key=lambda ev: (ev.citation_key not in cited, -ev.score))
         return kept
@@ -124,9 +154,17 @@ class Retriever:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
         hits: list[ChunkHit] = []
+        seen: set[int] = set()
         for key in claim.citation_keys:
-            hits.extend(self._ranked(q, query_vec, key))
-        seen = {h.chunk_id for h in hits}
+            # A Japanese claim shares no words with the English paper it cites: without a hit,
+            # show the verifier that paper's abstract / opening instead of nothing
+            key_hits = self._ranked(q, query_vec, key) or self.store.get_fallback_chunks(
+                key, limit=min(2, limit)
+            )
+            for h in key_hits:
+                if h.chunk_id not in seen:
+                    hits.append(h)
+                    seen.add(h.chunk_id)
         for h in self._ranked(q, query_vec, None):
             if h.chunk_id not in seen:
                 hits.append(h)
@@ -137,6 +175,7 @@ class Retriever:
                 title=f"{h.title} (p.{h.page})" if h.page else h.title,
                 snippet=h.text[:_SNIPPET_CHARS],
                 url=h.url,
+                pdf_url=_pdf_url(h),
                 citation_key=h.citation_key,
                 score=h.score,
             )
@@ -146,14 +185,24 @@ class Retriever:
     # ---- web ------------------------------------------------------------------------------
 
     async def _search_web(self, claim: Claim) -> list[Evidence]:
+        return await self.search_web(query_text(claim))
+
+    async def search_web(self, q: str) -> list[Evidence]:
         provider = self.settings.search_provider
         if provider == "none":
             return []
+        if self.http is not None:
+            return await self._dispatch_web(self.http, provider, q)
         async with httpx.AsyncClient(timeout=15) as client:
-            if provider == "tavily":
-                return await self._tavily(client, query_text(claim))
-            if provider == "semantic_scholar":
-                return await self._semantic_scholar(client, query_text(claim))
+            return await self._dispatch_web(client, provider, q)
+
+    async def _dispatch_web(
+        self, client: httpx.AsyncClient, provider: str, q: str
+    ) -> list[Evidence]:
+        if provider == "tavily":
+            return await self._tavily(client, q)
+        if provider == "semantic_scholar":
+            return await self._semantic_scholar(client, q)
         raise ValueError(f"unknown search provider: {provider}")
 
     async def _tavily(self, client: httpx.AsyncClient, q: str) -> list[Evidence]:

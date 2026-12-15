@@ -6,7 +6,9 @@ Usage:
 With a Paperpile BibTeX export (--bib or PAPERPILE_BIB), each PDF gets its citation key,
 title, authors and year (see paper_matcher.py); otherwise the file name is used as the title.
 Unchanged PDFs (same mtime) are not re-parsed, but their bibliographic data is still updated
-when the BibTeX changed. TODO: compute embeddings for chunks_vec.
+when the BibTeX changed. When an embedding provider is configured (`EMBEDDING_PROVIDER`),
+chunk embeddings are stored in `chunks_vec` and any existing chunks missing embeddings are
+backfilled automatically.
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import argparse
 import asyncio
 import logging
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pymupdf
@@ -60,7 +62,14 @@ def paper_meta(pdf: Path, mtime: float, library: PaperLibrary | None) -> PaperMe
         authors=entry.authors,
         year=entry.year,
         mtime=mtime,
+        url=entry.url,
+        doi=entry.doi,
+        abstract=entry.abstract,
     )
+
+
+# `papers.path` of a BibTeX entry indexed from its abstract, without a PDF
+BIB_PREFIX = "bib:"
 
 
 @dataclass
@@ -68,20 +77,52 @@ class IndexStats:
     indexed: int = 0
     unchanged: int = 0
     relinked: int = 0  # PDF unchanged, bibliographic data updated
+    bib_indexed: int = 0  # BibTeX entries without a local PDF indexed via their abstract
+    removed: int = 0  # Stale Paperpile rows deleted because PDF/BibTeX entry disappeared
     failed: int = 0
     unmatched: list[str] = field(default_factory=list)
 
 
 def index_directory(
-    store: SqliteStore, pdf_dir: Path, library: PaperLibrary | None = None
+    store: SqliteStore,
+    pdf_dir: Path | None,
+    library: PaperLibrary | None = None,
 ) -> IndexStats:
+    """Bring the Paperpile rows in line with `pdf_dir` and the BibTeX `library`.
+
+    Rows are deleted only when their source was really looked at: a missing or empty folder
+    (Google Drive not mounted yet), a subfolder given on the command line, or an empty BibTeX
+    must never wipe papers or citation keys that were indexed before.
+    """
     stats = IndexStats()
+    if library is not None and not library.entries:
+        log.warning("BibTeX has no entries: keeping the existing bibliographic data")
+        library = None
+
+    if pdf_dir is not None:
+        if pdf_dir.is_dir():
+            _sync_pdfs(store, pdf_dir, library, stats)
+        else:
+            log.warning("PDF folder not found, keeping its papers: %s", pdf_dir)
+    if library is not None:
+        _sync_abstracts(store, library, stats)
+    return stats
+
+
+def _sync_pdfs(
+    store: SqliteStore, pdf_dir: Path, library: PaperLibrary | None, stats: IndexStats
+) -> None:
+    found: set[str] = set()
     for pdf in sorted(pdf_dir.rglob("*.pdf")):
+        found.add(str(pdf))
         mtime = pdf.stat().st_mtime
-        meta = paper_meta(pdf, mtime, library)
+        stored = store.get_paper(str(pdf))
+        if library is None and stored:
+            meta = replace(stored, mtime=mtime)  # no BibTeX this time: keep what we know
+        else:
+            meta = paper_meta(pdf, mtime, library)
         if library and meta.citation_key is None:
             stats.unmatched.append(pdf.name)
-        stored = store.get_paper(str(pdf))
         if stored and stored.mtime == mtime:
             if stored == meta:
                 stats.unchanged += 1
@@ -95,10 +136,56 @@ def index_directory(
             log.warning("failed to parse %s: %s", pdf, e)
             stats.failed += 1
             continue
+        if not pages and meta.abstract:  # scanned PDF without a text layer
+            pages = [(0, chunk) for chunk in chunk_text(meta.abstract)]
         store.upsert_paper(meta, pages)
         stats.indexed += 1
         log.info("indexed %s (%d chunks, key=%s)", pdf.name, len(pages), meta.citation_key)
-    return stats
+
+    stale = [
+        paper_id
+        for paper_id, row in store.list_papers_by_kind("paperpile")
+        if not _is_bib_row(row) and row.path not in found and Path(row.path).is_relative_to(pdf_dir)
+    ]
+    if stale and not found:
+        log.warning("no PDFs in %s, keeping %d indexed papers", pdf_dir, len(stale))
+        return
+    for paper_id in stale:
+        store.delete_paper(paper_id)
+        stats.removed += 1
+
+
+def _sync_abstracts(store: SqliteStore, library: PaperLibrary, stats: IndexStats) -> None:
+    """Index the abstract of every BibTeX entry that has no indexed PDF."""
+    rows = store.list_papers_by_kind("paperpile")
+    with_pdf = {row.citation_key for _, row in rows if not _is_bib_row(row)}
+    wanted: set[str] = set()
+    for entry in library.entries:
+        if entry.key in with_pdf or not entry.abstract:
+            continue
+        meta = PaperMeta(
+            path=f"{BIB_PREFIX}{entry.key}",
+            title=entry.title or entry.key,
+            citation_key=entry.key,
+            authors=entry.authors,
+            year=entry.year,
+            url=entry.url,
+            doi=entry.doi,
+            abstract=entry.abstract,
+        )
+        wanted.add(meta.path)
+        if store.get_paper(meta.path) == meta:
+            continue
+        store.upsert_paper(meta, [(0, chunk) for chunk in chunk_text(entry.abstract)])
+        stats.bib_indexed += 1
+    for paper_id, row in rows:
+        if _is_bib_row(row) and row.path not in wanted:
+            store.delete_paper(paper_id)
+            stats.removed += 1
+
+
+def _is_bib_row(meta: PaperMeta) -> bool:
+    return meta.path.startswith(BIB_PREFIX)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -111,8 +198,10 @@ def main(argv: list[str] | None = None) -> int:
         "--bib", type=Path, default=settings.paperpile_bib, help="Paperpile BibTeX export"
     )
     args = parser.parse_args(argv)
-    if not args.pdf_dir or not args.pdf_dir.is_dir():
-        parser.error("PDF directory not found: pass it or set PAPERPILE_DIR")
+    if (not args.pdf_dir or not args.pdf_dir.is_dir()) and not (args.bib and args.bib.is_file()):
+        parser.error("Pass a PDF directory (or PAPERPILE_DIR) and/or --bib (PAPERPILE_BIB)")
+    if args.pdf_dir and not args.pdf_dir.is_dir():
+        parser.error(f"PDF directory not found: {args.pdf_dir}")
     library = None
     if args.bib:
         if not args.bib.is_file():
@@ -126,10 +215,12 @@ def main(argv: list[str] | None = None) -> int:
     store = SqliteStore(settings.db_path)
     s = index_directory(store, args.pdf_dir, library)
     log.info(
-        "done: %d indexed, %d unchanged, %d relinked, %d failed",
+        "done: %d indexed, %d unchanged, %d relinked, %d bib-only, %d removed, %d failed",
         s.indexed,
         s.unchanged,
         s.relinked,
+        s.bib_indexed,
+        s.removed,
         s.failed,
     )
     if s.unmatched:

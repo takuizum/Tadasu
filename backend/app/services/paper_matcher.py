@@ -28,6 +28,7 @@ def normalize(s: str) -> str:
 
 class PaperLibrary:
     def __init__(self, entries: list[BibEntry]) -> None:
+        self.entries = list(entries)
         self.by_file: dict[str, list[BibEntry]] = {}
         self.titled: list[tuple[str, BibEntry]] = []
         for e in entries:

@@ -29,16 +29,32 @@ class Pipeline:
         # Paragraph given to the verifier (for a forced span, the paragraph around it)
         context = {seg.hash: seg.context or seg.text for seg in segments}
         sem = asyncio.Semaphore(self.max_concurrency)
+        queue: asyncio.Queue[VerificationResult | BaseException | None] = asyncio.Queue()
 
-        async def check(claim: Claim) -> VerificationResult:
-            async with sem:
-                evidence = await self.retriever.retrieve(claim)
-                return await self.verifier.verify(claim, evidence, context.get(claim.segment_hash))
+        async def check(claim: Claim) -> None:
+            try:
+                async with sem:
+                    evidence = await self.retriever.retrieve(claim)
+                    async for res in self.verifier.verify_stream(
+                        claim, evidence, context.get(claim.segment_hash)
+                    ):
+                        await queue.put(res)
+            except BaseException as e:
+                await queue.put(e)
+            finally:
+                await queue.put(None)
 
         tasks = [asyncio.create_task(check(c)) for c in claims]
+        remaining = len(tasks)
         try:
-            for fut in asyncio.as_completed(tasks):
-                yield await fut
+            while remaining > 0:
+                item = await queue.get()
+                if item is None:
+                    remaining -= 1
+                elif isinstance(item, BaseException):
+                    raise item
+                else:
+                    yield item
         finally:
             # Client disconnected or a new check superseded this one
             for t in tasks:

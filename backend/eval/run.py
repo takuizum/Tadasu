@@ -100,13 +100,16 @@ def should_flag(c: Case) -> bool:
 
 
 async def run_verifier(
-    verifier: Verifier, cases: list[Case], keep: dict[str, list[bool]] | None
+    verifier: Verifier,
+    cases: list[Case],
+    keep: dict[str, list[bool]] | None = None,
+    found: dict[str, list[Evidence]] | None = None,  # search results instead of the passages
 ) -> dict:
     correct = flag_ok = missed = false_flags = calls = 0
     rows = []
     t0 = time.perf_counter()
     for c in cases:
-        evidence = c.evidence()
+        evidence = c.evidence() if found is None else found[c.id]
         if keep is not None:
             evidence = [e for e, k in zip(evidence, keep[c.id], strict=True) if k]
         calls += bool(evidence)

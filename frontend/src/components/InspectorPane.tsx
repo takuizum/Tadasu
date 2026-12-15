@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { formatProbability, styleOf } from "../lib/confidence";
 import { PRIORITY_LABEL, STATUS_LABEL } from "../lib/labels";
 import type { PlacedResult } from "../types/factcheck";
@@ -5,6 +6,8 @@ import { safeHref } from "../lib/safeUrl";
 
 interface Props {
   results: PlacedResult[];
+  /** Problems that keep claims from being checked (NoticeBanner) */
+  banner: ReactNode;
   activeId: string | null;
   /** true: also list claims judged likely (not highlighted in the editor) */
   showAll: boolean;
@@ -15,9 +18,11 @@ interface Props {
 }
 
 export function InspectorPane(props: Props) {
-  const { results, activeId, showAll, onShowAllChange, onSelect, onApply, onApprove } = props;
+  const { results, banner, activeId, showAll, onShowAllChange, onSelect, onApply, onApprove } =
+    props;
   return (
     <div className="space-y-3 p-3">
+      {banner}
       <label className="flex items-center gap-1 text-xs text-slate-600">
         <input type="checkbox" checked={showAll} onChange={(e) => onShowAllChange(e.target.checked)} />
         確からしい文も表示する（通常は「不確か」「疑わしい」と手動検証の文だけ）
@@ -108,24 +113,44 @@ function ResultList({
                   根拠 {r.evidence.length} 件
                 </summary>
                 <ul className="mt-1 space-y-2">
-                  {r.evidence.map((ev, i) => (
-                    <li key={i} className="border-l-2 border-slate-200 pl-2">
-                      <div className="font-medium">
-                        {ev.source === "local" ? "📄 " : "🌐 "}
-                        {safeHref(ev.url) ? (
-                          <a href={safeHref(ev.url)} target="_blank" rel="noreferrer" className="underline">
-                            {ev.title}
-                          </a>
-                        ) : (
-                          ev.title
-                        )}
-                        {ev.citation_key && (
-                          <span className="ml-1 text-slate-400">@{ev.citation_key}</span>
-                        )}
-                      </div>
-                      <p className="text-slate-600">{ev.snippet}</p>
-                    </li>
-                  ))}
+                  {r.evidence.map((ev, i) => {
+                    // pdf_url is a path our own API builds; ev.url comes from outside
+                    const webUrl = safeHref(ev.url);
+                    const primaryUrl = ev.pdf_url ?? webUrl;
+                    return (
+                      <li key={i} className="border-l-2 border-slate-200 pl-2">
+                        <div className="font-medium">
+                          {ev.source === "local" ? "📄 " : "🌐 "}
+                          {primaryUrl ? (
+                            <a
+                              href={primaryUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="underline"
+                            >
+                              {ev.title}
+                            </a>
+                          ) : (
+                            ev.title
+                          )}
+                          {ev.citation_key && (
+                            <span className="ml-1 text-slate-400">@{ev.citation_key}</span>
+                          )}
+                          {ev.pdf_url && webUrl && (
+                            <a
+                              href={webUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="ml-1.5 font-normal text-blue-600 underline"
+                            >
+                              DOI/Web↗
+                            </a>
+                          )}
+                        </div>
+                        <p className="text-slate-600">{ev.snippet}</p>
+                      </li>
+                    );
+                  })}
                 </ul>
               </details>
             )}

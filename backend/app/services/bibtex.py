@@ -8,6 +8,7 @@ a single bad entry must not stop the whole library from indexing.
 from __future__ import annotations
 
 import re
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,6 +20,39 @@ _MONTHS = {
 }
 _SKIP_TYPES = {"comment", "preamble", "string"}
 
+_COMBINING_ACCENTS = {
+    '"': "\u0308",
+    "'": "\u0301",
+    "`": "\u0300",
+    "^": "\u0302",
+    "~": "\u0303",
+    "=": "\u0304",
+    ".": "\u0307",
+    "u": "\u0306",
+    "v": "\u030c",
+    "H": "\u030b",
+    "c": "\u0327",
+    "k": "\u0328",
+    "r": "\u030a",
+}
+_SPECIAL_MACROS = {
+    "aa": "å",
+    "AA": "Å",
+    "ae": "æ",
+    "AE": "Æ",
+    "oe": "œ",
+    "OE": "Œ",
+    "ss": "ß",
+    "o": "ø",
+    "O": "Ø",
+    "l": "ł",
+    "L": "Ł",
+}
+_SYM_ACCENT_RE = re.compile(r"""\\(["'`^~=.])(?:\{([A-Za-z])\}|([A-Za-z]))""")
+_LET_ACCENT_RE = re.compile(r"""\\([uvHckr])(?:\{([A-Za-z])\}|\s+([A-Za-z]))""")
+_SPECIAL_MACRO_RE = re.compile(r"\\(aa|AA|ae|AE|oe|OE|ss|o|O|l|L)(?![A-Za-z])")
+_DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
+
 
 @dataclass
 class BibEntry:
@@ -29,7 +63,7 @@ class BibEntry:
     @property
     def title(self) -> str | None:
         t = self.fields.get("title")
-        return strip_braces(t) if t else None
+        return clean_latex(t) or None if t else None
 
     @property
     def year(self) -> int | None:
@@ -39,7 +73,29 @@ class BibEntry:
     @property
     def authors(self) -> str | None:
         a = self.fields.get("author")
-        return " ".join(strip_braces(a).split()) if a else None
+        return clean_latex(a) or None if a else None
+
+    @property
+    def abstract(self) -> str | None:
+        a = self.fields.get("abstract")
+        return clean_latex(a) or None if a else None
+
+    @property
+    def doi(self) -> str | None:
+        raw = strip_braces(self.fields.get("doi") or "").strip()
+        if not raw:
+            return None
+        cleaned = _DOI_PREFIX_RE.sub("", raw).strip()
+        return cleaned or None
+
+    @property
+    def url(self) -> str | None:
+        raw = strip_braces(self.fields.get("url") or "").strip()
+        if raw.startswith(("http://", "https://")):
+            return raw
+        if self.doi:
+            return f"https://doi.org/{self.doi}"
+        return None
 
     @property
     def files(self) -> list[str]:
@@ -60,6 +116,27 @@ class BibEntry:
 
 def strip_braces(s: str) -> str:
     return re.sub(r"[{}]", "", s).strip()
+
+
+def clean_latex(s: str) -> str:
+    """Decode common BibTeX/LaTeX accents, macros and escapes into plain Unicode text."""
+    s = re.sub(r"\\([ij])(?![A-Za-z])", r"\1", s)  # dotless \i, \j inside accents
+    s = _SYM_ACCENT_RE.sub(
+        lambda m: unicodedata.normalize(
+            "NFC", (m.group(2) or m.group(3)) + _COMBINING_ACCENTS[m.group(1)]
+        ),
+        s,
+    )
+    s = _LET_ACCENT_RE.sub(
+        lambda m: unicodedata.normalize(
+            "NFC", (m.group(2) or m.group(3)) + _COMBINING_ACCENTS[m.group(1)]
+        ),
+        s,
+    )
+    s = _SPECIAL_MACRO_RE.sub(lambda m: _SPECIAL_MACROS[m.group(1)], s)
+    s = s.replace("---", "—").replace("--", "–").replace("~", " ")
+    s = s.replace(r"\&", "&").replace(r"\%", "%").replace(r"\_", "_")
+    return " ".join(strip_braces(s).split())
 
 
 def parse_bibtex(text: str) -> list[BibEntry]:
