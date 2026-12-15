@@ -78,6 +78,8 @@ def _clean(update: SettingsUpdate) -> dict[str, str]:
         text = "" if v is None else str(v).strip()
         if any(ord(c) < 32 or ord(c) == 127 for c in text):
             raise _bad("改行などの制御文字は入力できません。")
+        if field.endswith("_api_key") and not text.isascii():  # cannot be sent as a header
+            raise _bad("APIキーに全角文字が含まれています。コピーし直してください。")
         if text and field in _PATHS:
             path = Path(text).expanduser()
             found = path.is_dir() if field == "paperpile_dir" else path.is_file()

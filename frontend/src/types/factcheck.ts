@@ -136,7 +136,7 @@ export interface SystemDiagnostics {
 
 // ---- settings tab (backend: schemas.SettingsInfo / SettingsUpdate) ----------------------
 
-export type LLMProvider = "anthropic" | "ollama";
+export type LLMProvider = "anthropic" | "gemini" | "ollama";
 export type SearchProvider = "none" | "tavily" | "semantic_scholar";
 
 export interface EditableSettings {
@@ -157,6 +157,7 @@ export interface EditableSettings {
 /** Whether each secret has a value; the backend never sends the values */
 export interface SecretsSet {
   anthropic_api_key: boolean;
+  gemini_api_key: boolean;
   tavily_api_key: boolean;
   semantic_scholar_api_key: boolean;
   paperpile_bib_url: boolean;

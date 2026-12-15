@@ -45,7 +45,7 @@ npm run build
 5. **根拠検索**（`services/retriever.py`）: ローカル（`sqlite_store`、同期なので `asyncio.to_thread`）と Web 検索を並列実行。ローカルは全文検索（FTS5）とベクトル検索（sqlite-vec、コサイン）を RRF（`fuse`）で統合する。ベクトル側は `VECTOR_MIN_SIMILARITY`（既定 0.4）未満を捨てる（捨てないと常に何かしら返り、無関係な根拠で毎回 LLM を呼ぶことになる）。0.4 は qwen3-embedding:0.6b＋クエリ指示文で、約700字の区画を使って実測した値（関連ペア 0.49〜0.73）。区画が長いほど類似度は下がるので、0.5 以上にすると関連する根拠を落とす。クエリの埋め込みに失敗したら全文検索だけで続ける。LLM には区画全体（最大1200字）を渡す。主張に引用キー（`[@key]` / `\cite{key}`）があれば、その論文を先に検索して上位に置く。1件もヒットしなければ（日本語の文から英語の論文を引用した場合など）、その論文の Abstract・冒頭の区画を根拠にする（`get_fallback_chunks`）。引用論文内のベクトル検索は、KNN の上位から漏れないよう対象論文の区画を全件比較する。片方が失敗しても他方の結果は返す。最後に、リランカー（`services/reranker.py`）を設定していれば全根拠を採点し、`RERANKER_MIN_SCORE` 未満を捨てる（引用した論文の根拠は先頭のまま、論文ごとに最も関連する1件は必ず残す）。全部捨てられると verifier は LLM を呼ばずに `unverified` を返す。リランカーの失敗時は絞り込まずに続ける。
 6. **配置と表示**: 結果の位置は「段落ハッシュ＋段落内オフセット」。フロントは現在の段落一覧から絶対位置を再計算する（`ResultCache.place`）。`EditorPane` は結果の計算元テキスト（`sourceDoc`）が現在の本文と完全一致するときだけデコレーションを差し替え、それ以外は既存デコレーションを編集に追従（map）させる。修正案の適用も対象範囲の本文が主張テキストと一致する場合のみ行う。引用キー補完は `lib/citations.ts` が `[@`・`@`・`\cite{` の入力時に `/api/papers/citations` の候補を絞り込む。ローカル PDF の根拠は `Evidence.pdf_url`（`/api/papers/{id}/pdf#page=N`）で該当ページを開く。
 
-7. **LLM照合**（`services/verifier.py` + `services/llm.py`）: 主張・段落の文脈・番号付き根拠を渡し、`VerdictOutput` を構造化出力で受け取る。Anthropic は構造化出力（`output_config.format`）、Ollama は `/api/chat` の `format` に JSON Schema を渡す。Anthropic の `system` には `cache_control` を付ける。`LIGHT_LLM_MODEL` と `STRICT_LLM_MODEL` の両方を設定すると、一次判定で要修正になった主張だけを上位モデルに回し、同じ claim id の結果を2回流して上書きする。判定は `verification_cache` テーブルに保存する。根拠ゼロなら LLM を呼ばない。LLM の失敗はその主張だけ `unverified` にしてストリームは続ける。修正案は `clean_suggestion` で後処理する（元の文にない引用キーの除去、「旧 → 新」形式の破棄）。
+7. **LLM照合**（`services/verifier.py` + `services/llm.py`）: 主張・段落の文脈・番号付き根拠を渡し、`VerdictOutput` を構造化出力で受け取る。Anthropic は構造化出力（`output_config.format`）、Gemini は `generateContent` の `responseFormat`（SDK なし、httpx）、Ollama は `/api/chat` の `format` に JSON Schema を渡す。Anthropic の `system` には `cache_control` を付ける。`LIGHT_LLM_MODEL` と `STRICT_LLM_MODEL` の両方を設定すると、一次判定で要修正になった主張だけを上位モデルに回し、同じ claim id の結果を2回流して上書きする。判定は `verification_cache` テーブルに保存する。根拠ゼロなら LLM を呼ばない。LLM の失敗はその主張だけ `unverified` にしてストリームは続ける。修正案は `clean_suggestion` で後処理する（元の文にない引用キーの除去、「旧 → 新」形式の破棄）。
 8. **確からしさの表示**: `VerificationResult.probability`（0〜1、判定不能なら null）を `frontend/src/lib/confidence.ts` が4段階（0.8 / 0.6 / 0.4 区切り）に分ける。エディタで色を付けるのは段階3・4（`isFlagged`）だけで、それ以外も装飾自体は置くのでホバーで詳細が出る。ホバーは装飾（`decorationField`）の `spec.result` から結果を引くので、本文を編集して位置がずれた後もカードが文に追従する。
 9. **手動検証と確認済み**: 手動範囲は `EditorPane` の `manualField`（編集に追従）が持ち、`onManualChange` で App に渡す。`manualSegments` が `forced: true` のセグメントにし、ハッシュは `manual\0` + 本文（同じ本文の段落とキャッシュを共有しないため）。バックエンドは forced を文分割・フィルタなしの1主張にする。OK 済みの文は本文（trim）をキーに localStorage に保存し、`CheckRequest.skip` で送ってパイプラインが除外する。本文が変われば一致しなくなり、自動で再検証される。OK を取り消したときは、その文を含むセグメントを `ResultCache.forget` で未完了に戻す（OK 中に検証した段落にはその文の結果がないため）。
 10. **文書の保存**: 本文・手動範囲・ファイル名・最後に保存した本文を `lib/documentStore.ts` が localStorage に自動保存し、起動時に `EditorPane` の `initialDoc` / `initialManual` へ渡す（以後の本文はエディタが持つ）。ファイルの読み書きは `lib/fileAccess.ts`（File System Access API、なければ input とダウンロード）。ファイルハンドルは保存できないので、再読み込み後の保存は保存先を聞く。ファイルを開くと `EditorHandle.load` が本文を差し替え、手動範囲と装飾を消す。
@@ -74,6 +74,8 @@ npm run build
 - **確率は判定と整合させる**: `verifier.PROBABILITY_RANGE` で判定ごとに範囲を制限する（supported ≥0.6、partially ≤0.59、contradicted ≤0.4）。この境界は `confidence.ts` の段階の区切りと対応しているので、片方を変えたらもう片方も見直す。`unverified` は必ず null（50% と表示しない）。`VerdictOutput` では、理由を書かせてから確率を答えさせるため、`probability` を `rationale` の後に置いている。
 - **ホバーカードは textContent だけで作る**: 理由・根拠・タイトルは LLM や Web ページ由来なので、`claimTooltip.ts` で innerHTML を使わない。Tailwind のクラス名は文字列の加工で作らず、ソース中にそのまま書く（加工して作ったクラス名は生成されない）。
 - **Claude にツールを強制しない**: Opus 5.5 / Sonnet 5.5 以降は `tool_choice` の強制・`temperature` などのサンプリング指定・思考の無効化を 400 で拒否する。`max_tokens` は思考の分も含むので小さくしない。
+- **Gemini は `generateContent` を `store: false` で呼ぶ**: 新しい Interactions API は会話をサーバーに残す。キーは URL に入れずヘッダーで送る。誤ったキーは 401 ではなく 400（`API_KEY_INVALID`）で返る。429 は `RetryInfo` の秒数だけ待って試し直し、長ければ諦める。
+- **LLM のサービスを増やすとき**: `config.LLMProvider`・`make_llm`・`describe_llm_error`・`diagnostics.py`・`SecretsSet` / `SettingsUpdate`・`factcheck.ts`・`notices.ts` の `LLM_CAUSES`・`SettingsPanel.tsx`・README の「外部に送られるもの」を揃える。
 - **Ollama の `num_ctx` は固定値で必ず渡す**: 既定の 4096 では日本語の根拠4件ほどで 400 になる。値を変えるとモデルが読み直されるので、リクエストごとに変えない。根拠の合計は `retriever.cap_evidence`（`MAX_EVIDENCE`）、直前の文脈は `verifier.MAX_CONTEXT_CHARS` で抑える。どちらかを増やすときは `OLLAMA_NUM_CTX` に収まるか確かめる（日本語の区画は約750トークン、指示文は約1300）。
 - **検索や照合を変えたら `eval/retrieval.py` で測る**: `eval/run.py` は根拠を固定しているので、検索の取りこぼしが見えない。
 - **LLM 出力スキーマはフラットに、全フィールド必須に**: `VerdictOutput` は `$defs` を生まないよう Enum ではなく `Literal` を使い、デフォルト値を持たせない。小型モデル（qwen3:4b で確認）は任意フィールドを黙って省略し、修正案が一切返らなくなる。
@@ -84,11 +86,11 @@ npm run build
 - **API はローカルの自分のブラウザ専用**: ログインがないので、`main.local_only` で Host が `ALLOWED_HOSTS`（localhost / 127.0.0.1 / ::1）以外を拒否し（DNS リバインディング対策）、Origin 付きの更新系リクエストは自ページか `CORS_ORIGINS` からのものだけ通す。JSON 以外の本文を受ける API（PDF アップロード）は Content-Type を必ず検査する（text/plain などはプリフライトなしで他サイトから送れる）。`./tadasu` は 127.0.0.1 固定で、`--host` は意図的に用意していない。テストの TestClient は `base_url="http://localhost:8000"` にしている。
 - **秘密の値は API から返さない**: APIキーと `PAPERPILE_BIB_URL`（URL にトークンを含む）は `SecretsSet` で設定済みかどうかだけを返し、エラー文にも値を入れない。画面から変えられる項目は `SettingsUpdate` に並べたものだけで、`ALLOWED_HOSTS` / `CORS_ORIGINS` は加えない（加えるとアクセス制限を画面から外せてしまう）。
 - **`.env` に書く値は読み戻して確かめる**: `updated_text` は書く前に python-dotenv で読み直し、値が変わるなら保存しない（`${...}` は引用符の中でも展開されるので拒否する）。改行を含む値を通すと別の設定を書き込める。
-- **Anthropic のキーがなければ送信前に止める**: `api_key=None` で SDK を作ると、SDK がこのマシンの別の認証情報を探し、設定が壊れていると起動時に例外になる。`MissingKeyLLM` を使う。
+- **Anthropic / Gemini のキーがなければ送信前に止める**: `api_key=None` で SDK を作ると、SDK がこのマシンの別の認証情報を探し、設定が壊れていると起動時に例外になる。`MissingKeyLLM` を使う。
 - **外部由来の URL はそのままリンクにしない**: 根拠や資料の URL は `lib/safeUrl.ts` の `safeHref` を通し、http(s) だけをリンクにする。例外は自分の API が組み立てる `pdf_url` だけ。
 - **ローカル完結**: 論文本文とインデックスはローカル SQLite のみ。外部に出るのは検索クエリと LLM 呼び出しだけ。
 
 ## 技術スタック
 - Frontend: React 19 + Vite + TypeScript、CodeMirror 6、Tailwind CSS v4（`@tailwindcss/vite`）、vitest
 - Backend: Python 3.11+ / FastAPI / Uvicorn、PyMuPDF、SQLite（FTS5 + sqlite-vec）、httpx、pydantic-settings、pytest、ruff
-- LLM: 厳密な照合・修正案生成は Anthropic（`anthropic` SDK）または Ollama。軽量 LLM（`LIGHT_LLM_*`）は任意の一次判定用。いずれも構造化出力を使う。
+- LLM: 厳密な照合・修正案生成は Anthropic（`anthropic` SDK）・Gemini・Ollama のいずれか。軽量 LLM（`LIGHT_LLM_*`）は任意の一次判定用。いずれも構造化出力を使う。

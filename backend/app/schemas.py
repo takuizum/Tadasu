@@ -9,6 +9,8 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.config import LLMProvider
+
 
 class VerificationStatus(StrEnum):
     SUPPORTED = "supported"
@@ -149,7 +151,6 @@ class SystemDiagnostics(BaseModel):
 
 # ---- settings tab -----------------------------------------------------------------------
 
-LLMProvider = Literal["anthropic", "ollama"]
 SearchProvider = Literal["none", "tavily", "semantic_scholar"]
 
 
@@ -174,6 +175,7 @@ class SecretsSet(BaseModel):
     """Whether each secret has a value. The values themselves are never sent to the page."""
 
     anthropic_api_key: bool
+    gemini_api_key: bool
     tavily_api_key: bool
     semantic_scholar_api_key: bool
     paperpile_bib_url: bool  # the URL contains an access token
@@ -205,6 +207,7 @@ class SettingsUpdate(BaseModel):
     embedding_model: str | None = None
     reranker_model: str | None = None
     anthropic_api_key: str | None = None
+    gemini_api_key: str | None = None
     tavily_api_key: str | None = None
     semantic_scholar_api_key: str | None = None
     paperpile_bib_url: str | None = None

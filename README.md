@@ -3,7 +3,7 @@
 執筆中の文章（Markdown / LaTeX / プレーンテキスト）をリアルタイムにファクトチェックし、主張ごとの「裏付けステータス」と「書き直し推奨度」をエディタ上に可視化するローカル完結型Webアプリです。
 根拠ソースとして、Paperpile で管理しているローカル論文PDF、画面から追加したWebページ・PDF、Web/学術検索API（Tavily / Semantic Scholar）を照合します。
 
-> **開発初期段階です。** LLMによる照合・修正案生成（Anthropic / Ollama、2段階照合、判定の保存）、Paperpile 連携（画面からの同期・自動同期・引用キー補完・PDF の該当ページ表示）、ベクトル検索（Ollama の埋め込み）、リランカーによる根拠の絞り込みは実装済み。主張抽出はまだヒューリスティックです。LLM のモデルを設定しない場合、検証結果はすべて「未確認」になります。
+> **開発初期段階です。** LLMによる照合・修正案生成（Anthropic / Gemini / Ollama、2段階照合、判定の保存）、Paperpile 連携（画面からの同期・自動同期・引用キー補完・PDF の該当ページ表示）、ベクトル検索（Ollama の埋め込み）、リランカーによる根拠の絞り込みは実装済み。主張抽出はまだヒューリスティックです。LLM のモデルを設定しない場合、検証結果はすべて「未確認」になります。
 
 ## 構成
 
@@ -106,6 +106,11 @@ STRICT_LLM_PROVIDER=anthropic
 STRICT_LLM_MODEL=claude-opus-5-5
 ANTHROPIC_API_KEY=sk-ant-...
 
+# Gemini を使う場合
+STRICT_LLM_PROVIDER=gemini
+STRICT_LLM_MODEL=gemini-4-hydrogen
+GEMINI_API_KEY=...
+
 # ローカルの Ollama を使う場合
 STRICT_LLM_PROVIDER=ollama
 STRICT_LLM_MODEL=qwen3:4b-instruct
@@ -118,6 +123,13 @@ STRICT_LLM_MODEL=claude-opus-5-5
 ```
 
 Claude は構造化出力に対応したモデル（Opus 5.5、Sonnet 5.5、Haiku 5.5 など）を使ってください。
+
+Gemini のキーは [Google AI Studio](https://aistudio.google.com/apikey) で作れます。
+
+- **無料枠では、送った内容が Google の製品の改善に使われ、人が読むこともあります**（[利用規約](https://ai.google.dev/gemini-api/terms)、2026年12月時点）。規約でも、機密情報を無料枠に送らないよう求めています。未発表の原稿や公開できない論文には、支払いを設定した有料枠のキーを使ってください。
+- `gemini-4-hydrogen` は無料枠でも使えます。`gemini-4-carbon` と `gemini-4-neon` は有料枠だけです。
+- 1分あたりの上限に当たったときは、少し待って自動で試し直します。
+- 判定の精度はまだ測っていません。使う前に `backend/eval` で確かめてください（`--llm gemini:gemini-4-hydrogen`）。
 
 LLM は与えられた根拠だけで判定するよう指示しています。根拠が1件も見つからない主張には LLM を呼ばず「未確認」を返します。
 
@@ -211,9 +223,10 @@ Tadasu にはログインがないため、同じ Mac 上の自分のブラウ�
 | `SEARCH_PROVIDER=tavily` | 検証する文（引用キーを除く） | Tavily |
 | `SEARCH_PROVIDER=semantic_scholar` | 検証する文（先頭300字、URL のクエリとして） | Semantic Scholar |
 | `STRICT_LLM_PROVIDER=anthropic` と `STRICT_LLM_MODEL` | 検証する文・その段落・見つかった根拠（論文の本文の一部を含む） | Anthropic |
+| `STRICT_LLM_PROVIDER=gemini` と `STRICT_LLM_MODEL` | 同上（無料枠では製品の改善にも使われる） | Google |
 | `OLLAMA_BASE_URL` を別マシンにした場合 | 上と同じ内容（暗号化なしの HTTP） | そのマシン |
 | `PAPERPILE_BIB_URL` | BibTeX の取得（原稿や論文の内容は送らない） | Paperpile など指定した URL |
-| `LIGHT_LLM_PROVIDER=anthropic` と `LIGHT_LLM_MODEL` | `STRICT_LLM_PROVIDER=anthropic` と同じ | Anthropic |
+| `LIGHT_LLM_PROVIDER` が `anthropic` か `gemini` で、`LIGHT_LLM_MODEL` を設定 | `STRICT_LLM_PROVIDER` の場合と同じ | Anthropic か Google |
 | 「資料」タブで URL を追加 | そのページへのアクセス | 指定したサイト |
 
 既定（`SEARCH_PROVIDER=none`、LLM のモデル未設定、Ollama は localhost）では、文章も論文も外部に出ません。原稿や論文の内容を外に出したくない場合は、LLM と埋め込みを Ollama にし、Web 検索を `none` のままにしてください。

@@ -15,11 +15,18 @@ interface Props {
 
 type Provider = EditableSettings["strict_llm_provider"];
 
+const MODEL_OPTIONS: Record<Provider, { placeholder: string; list?: string }> = {
+  anthropic: { placeholder: "例: claude-opus-5-5" },
+  gemini: { placeholder: "例: gemini-4-hydrogen" },
+  ollama: { placeholder: "例: qwen3:4b-instruct", list: "ollama-models" },
+};
+
 const INPUT =
   "w-full rounded border border-slate-300 bg-white px-2 py-1 disabled:bg-slate-100 disabled:text-slate-500";
 
 const SECRET_LABEL: Record<keyof SecretsSet, string> = {
   anthropic_api_key: "Anthropic APIキー",
+  gemini_api_key: "Gemini APIキー",
   tavily_api_key: "Tavily APIキー",
   semantic_scholar_api_key: "Semantic Scholar APIキー（任意）",
   paperpile_bib_url: "自動更新 BibTeX の URL（BibTeX ファイルが空のときに使う）",
@@ -172,21 +179,17 @@ export function SettingsPanel({ onSaved }: Props) {
         className={INPUT}
       >
         <option value="anthropic">Claude（Anthropic API・有料）</option>
+        <option value="gemini">Gemini（Google API・無料枠あり）</option>
         <option value="ollama">Ollama（この Mac / PC で実行）</option>
       </select>,
     );
 
-  const modelOptions = (p: Provider) =>
-    p === "ollama"
-      ? { list: "ollama-models", placeholder: "例: qwen3:4b-instruct" }
-      : { placeholder: "例: claude-opus-5-5" };
+  const modelOptions = (p: Provider) => MODEL_OPTIONS[p];
 
-  const usesAnthropic =
-    (!!form.strict_llm_model && form.strict_llm_provider === "anthropic") ||
-    (!!form.light_llm_model && form.light_llm_provider === "anthropic");
-  const usesOllamaLlm =
-    (!!form.strict_llm_model && form.strict_llm_provider === "ollama") ||
-    (!!form.light_llm_model && form.light_llm_provider === "ollama");
+  const chosen = (p: Provider) => form.strict_llm_provider === p || form.light_llm_provider === p;
+  const uses = (p: Provider) =>
+    (!!form.strict_llm_model && form.strict_llm_provider === p) ||
+    (!!form.light_llm_model && form.light_llm_provider === p);
 
   return (
     <form onSubmit={onSubmit} className="space-y-4 p-3 text-sm">
@@ -197,18 +200,26 @@ export function SettingsPanel({ onSaved }: Props) {
       <Section title="照合に使う LLM">
         {provider("strict_llm_provider")}
         {text("strict_llm_model", "モデル（空にすると照合しない）", modelOptions(form.strict_llm_provider))}
-        {secret("anthropic_api_key")}
-        {usesAnthropic && (
+        {(chosen("anthropic") || info.secrets_set.anthropic_api_key) && secret("anthropic_api_key")}
+        {uses("anthropic") && (
           <Note>
             Claude を使うと、検証する文・その段落・見つかった根拠（論文の本文の一部を含む）が Anthropic
             に送られます。
           </Note>
         )}
-        {usesOllamaLlm && (
+        {(chosen("gemini") || info.secrets_set.gemini_api_key) && secret("gemini_api_key")}
+        {chosen("gemini") && (
+          <Note>
+            Gemini を使うと、検証する文・その段落・見つかった根拠（論文の本文の一部を含む）が Google
+            に送られます。無料枠では、送った内容が Google
+            の製品の改善に使われ、人が読むこともあります。未発表の原稿には、支払いを設定した有料枠のキーを使ってください。
+          </Note>
+        )}
+        {uses("ollama") && (
           <Note>
             手元での実行は、パソコンの性能とモデルの大きさで速さが大きく変わります。CPU
             だけで動かすと、1文に20〜40秒かかることがあります。遅いときは qwen3:4b-instruct
-            などの小さいモデルか、Claude を試してください。
+            などの小さいモデルか、Claude・Gemini を試してください。
           </Note>
         )}
         {field(

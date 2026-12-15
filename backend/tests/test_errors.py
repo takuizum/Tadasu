@@ -12,7 +12,7 @@ from app.db.sqlite_store import PaperMeta, SqliteStore
 from app.routes_sources import _describe_url_fetch_error
 from app.schemas import Claim, Evidence, SystemDiagnostics
 from app.services.diagnostics import collect_diagnostics
-from app.services.llm import AnthropicLLM, OllamaLLM, describe_llm_error, make_llm
+from app.services.llm import AnthropicLLM, GeminiLLM, OllamaLLM, describe_llm_error, make_llm
 from app.services.verifier import VerdictOutput, Verifier
 
 
@@ -95,6 +95,41 @@ def test_ollama_messages():
     assert "OLLAMA_NUM_CTX" in describe(lambda _: httpx.Response(400, json=too_long))
     not_json = describe(lambda _: httpx.Response(200, json={"message": {"content": "hello"}}))
     assert "構造化出力" in not_json
+
+
+def gemini_error(handler) -> Exception:
+    client = httpx.AsyncClient(base_url="https://g", transport=httpx.MockTransport(handler))
+    return failure(GeminiLLM("gemini-x", client, "key"))
+
+
+@pytest.mark.parametrize(
+    ("status", "error", "expected"),
+    [
+        # What the real API answered to a wrong key (2026-12-15)
+        (
+            400,
+            {"message": "API key not valid.", "details": [{"reason": "API_KEY_INVALID"}]},
+            "APIキーが無効",
+        ),
+        (400, {"message": "User location is not supported"}, "User location"),
+        (402, {}, "前払い残高"),
+        (403, {}, "APIキーが無効"),
+        (404, {}, "「gemini-x」が見つかりません"),
+        (429, {"details": [{"@type": "x/google.rpc.RetryInfo", "retryDelay": "3600s"}]}, "上限"),
+    ],
+)
+def test_gemini_status_messages(status, error, expected):
+    exc = gemini_error(lambda _: httpx.Response(status, json={"error": error}))
+    assert expected in describe_llm_error(exc, "gemini", "gemini-x")
+
+
+def test_gemini_network_and_key_messages():
+    def refuse(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    assert "Gemini API に接続" in describe_llm_error(gemini_error(refuse), "gemini", "m")
+    llm = make_llm("gemini", "m", Settings(_env_file=None, gemini_api_key=""))
+    assert "Gemini APIキーが設定" in describe_llm_error(failure(llm), "gemini", "m")
 
 
 def test_failed_second_stage_keeps_first_verdict_and_reports_error():
@@ -195,6 +230,12 @@ def test_diagnostics_nothing_configured():
 def test_diagnostics_missing_keys():
     d = diagnose(strict_llm_provider="anthropic", strict_llm_model="m", search_provider="tavily")
     assert codes(d) == {"anthropic_key_missing": "error", "tavily_key_missing": "error"}
+    d = diagnose(light_llm_provider="gemini", light_llm_model="m", gemini_api_key="")
+    assert codes(d) == {"gemini_key_missing": "error"}
+    assert (
+        diagnose(strict_llm_provider="gemini", strict_llm_model="m", gemini_api_key="k").issues
+        == []
+    )
 
 
 def test_diagnostics_ollama():

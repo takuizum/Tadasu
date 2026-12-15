@@ -59,20 +59,29 @@ async def collect_diagnostics(
             )
         )
 
-    uses_anthropic = (
-        bool(settings.strict_llm_model) and settings.strict_llm_provider == "anthropic"
-    ) or (bool(settings.light_llm_model) and settings.light_llm_provider == "anthropic")
-    if uses_anthropic and not settings.anthropic_api_key:
-        issues.append(
-            DiagnosticIssue(
-                level="error",
-                code="anthropic_key_missing",
-                message=(
-                    "Anthropic のモデルが選ばれていますが、APIキーが未設定です。"
-                    "「設定」タブで入力してください。"
-                ),
-            )
+    used = {
+        provider
+        for provider, model in (
+            (settings.strict_llm_provider, settings.strict_llm_model),
+            (settings.light_llm_provider, settings.light_llm_model),
         )
+        if model
+    }
+    for provider, label, key in (
+        ("anthropic", "Anthropic", settings.anthropic_api_key),
+        ("gemini", "Gemini", settings.gemini_api_key),
+    ):
+        if provider in used and not key:
+            issues.append(
+                DiagnosticIssue(
+                    level="error",
+                    code=f"{provider}_key_missing",
+                    message=(
+                        f"{label} のモデルが選ばれていますが、APIキーが未設定です。"
+                        "「設定」タブで入力してください。"
+                    ),
+                )
+            )
 
     ollama_llms: list[str] = []
     if settings.strict_llm_model and settings.strict_llm_provider == "ollama":

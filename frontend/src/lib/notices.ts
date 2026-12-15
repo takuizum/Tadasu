@@ -7,7 +7,12 @@ export interface Notice {
 }
 
 /** Diagnostics that already explain why LLM calls fail */
-const LLM_CAUSES = new Set(["anthropic_key_missing", "ollama_model_missing", "ollama_unreachable"]);
+const LLM_CAUSES = new Set([
+  "anthropic_key_missing",
+  "gemini_key_missing",
+  "ollama_model_missing",
+  "ollama_unreachable",
+]);
 
 /**
  * Problems to show above the results, errors first. Failures reported by individual checks

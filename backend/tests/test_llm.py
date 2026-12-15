@@ -9,7 +9,15 @@ import pytest
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel
 
-from app.services.llm import AnthropicLLM, LLMError, OllamaLLM, describe_llm_error
+from app.services import llm as llm_module
+from app.services.llm import (
+    AnthropicLLM,
+    GeminiLLM,
+    LLMError,
+    OllamaLLM,
+    RefusalError,
+    describe_llm_error,
+)
 from app.services.verifier import VerdictOutput
 
 
@@ -97,3 +105,78 @@ def test_ollama_sends_schema_format_and_parses_content():
     assert seen["think"] is False
     assert seen["options"] == {"temperature": 0, "num_ctx": 16384}
     assert seen["messages"][0] == {"role": "system", "content": "sys"}
+
+
+def gemini_llm(*responses: httpx.Response) -> tuple[GeminiLLM, list[httpx.Request]]:
+    """Answers with `responses` in turn."""
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return responses[len(seen) - 1]
+
+    client = httpx.AsyncClient(base_url="https://g", transport=httpx.MockTransport(handler))
+    return GeminiLLM("gemini-4-hydrogen", client, "KEY"), seen
+
+
+def gemini_answer(text='{"answer": "ok"}', reason="STOP") -> httpx.Response:
+    parts = [{"text": "let me think", "thought": True}, {"text": text}]
+    candidate = {"content": {"parts": parts}, "finishReason": reason}
+    return httpx.Response(200, json={"candidates": [candidate]})
+
+
+def test_gemini_request_and_answer_without_thoughts():
+    llm, seen = gemini_llm(gemini_answer())
+    assert asyncio.run(llm.generate("sys", "q", Out)) == Out(answer="ok")
+    [request] = seen
+    assert request.url == "https://g/v1beta/models/gemini-4-hydrogen:generateContent"
+    assert request.headers["x-goog-api-key"] == "KEY"
+    body = json.loads(request.content)
+    assert body["store"] is False
+    assert body["systemInstruction"]["parts"][0]["text"] == "sys"
+    fmt = body["generationConfig"]["responseFormat"]["text"]
+    assert fmt["mimeType"] == "APPLICATION_JSON" and fmt["schema"]["required"] == ["answer"]
+
+
+def test_gemini_model_name_cannot_change_the_path():
+    llm, seen = gemini_llm(gemini_answer(), gemini_answer())
+    llm.model = "models/gemini-x"  # as the API itself lists them
+    asyncio.run(llm.generate("sys", "q", Out))
+    llm.model = "../files?x="
+    asyncio.run(llm.generate("sys", "q", Out))
+    paths = [r.url.raw_path.decode() for r in seen]
+    assert paths[0] == "/v1beta/models/gemini-x:generateContent"
+    assert paths[1] == "/v1beta/models/..%2Ffiles%3Fx%3D:generateContent"
+
+
+def test_gemini_waits_as_told_when_rate_limited(monkeypatch):
+    waits = []
+
+    async def sleep(seconds):
+        waits.append(seconds)
+
+    monkeypatch.setattr(llm_module.asyncio, "sleep", sleep)
+    info = {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "17s"}
+    limited = httpx.Response(429, json={"error": {"code": 429, "details": [info]}})
+    llm, seen = gemini_llm(limited, httpx.Response(503, text="busy"), gemini_answer())
+    assert asyncio.run(llm.generate("sys", "q", Out)) == Out(answer="ok")
+    assert waits == [17.0, 2.0] and len(seen) == 3
+
+    info["retryDelay"] = "3600s"  # used up for the day: do not keep the user waiting
+    llm, seen = gemini_llm(httpx.Response(429, json={"error": {"details": [info]}}))
+    with pytest.raises(httpx.HTTPStatusError):
+        asyncio.run(llm.generate("sys", "q", Out))
+    assert len(seen) == 1
+
+
+def test_gemini_blocked_or_unfinished_answers_are_errors():
+    blocked = httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}})
+    for response, expected in (
+        (blocked, RefusalError),
+        (gemini_answer(reason="RECITATION"), RefusalError),
+        (gemini_answer('{"answer": "o', "MAX_TOKENS"), LLMError),
+        (httpx.Response(200, json={}), LLMError),
+    ):
+        llm, _ = gemini_llm(response)
+        with pytest.raises(expected):
+            asyncio.run(llm.generate("sys", "q", Out))

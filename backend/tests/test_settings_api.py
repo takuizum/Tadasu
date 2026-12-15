@@ -22,6 +22,7 @@ def env(client, tmp_path, monkeypatch) -> Path:
         "LIGHT_LLM_PROVIDER",
         "LIGHT_LLM_MODEL",
         "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
         "TAVILY_API_KEY",
         "EMBEDDING_PROVIDER",
         "EMBEDDING_MODEL",
@@ -114,6 +115,7 @@ def test_update_is_saved_and_applied_without_restart(client, env):
 def test_secrets_are_never_returned(client, env):
     secrets = {
         "anthropic_api_key": "sk-ant-SECRET1",
+        "gemini_api_key": "AIza-SECRET4",
         "tavily_api_key": "tvly-SECRET2",
         "paperpile_bib_url": "https://paperpile.com/eb/SECRET3/x.bib",
     }
@@ -123,6 +125,7 @@ def test_secrets_are_never_returned(client, env):
         assert "SECRET" not in res.text
     assert r.json()["secrets_set"] == {
         "anthropic_api_key": True,
+        "gemini_api_key": True,
         "tavily_api_key": True,
         "semantic_scholar_api_key": False,
         "paperpile_bib_url": True,
@@ -142,6 +145,7 @@ def test_bad_values_leave_the_file_alone(client, env):
         {"ollama_base_url": "localhost:11434"},
         {"strict_llm_model": "a\nALLOWED_HOSTS=[]"},
         {"anthropic_api_key": "${HOME}"},
+        {"gemini_api_key": "ＡＩza"},
         {"llm_timeout_seconds": 0},
         {"allowed_hosts": ["evil.example"]},  # not editable here
         {"db_path": "/tmp/x"},

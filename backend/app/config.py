@@ -5,6 +5,8 @@ from typing import Literal
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+LLMProvider = Literal["anthropic", "gemini", "ollama"]
+
 
 class Settings(BaseSettings):
     """All runtime configuration. Values come from env vars or the repo-root .env."""
@@ -50,11 +52,12 @@ class Settings(BaseSettings):
 
     # LLMs. An empty/unset model disables that stage (verifier falls back to "unverified").
     # light: fast Stage-1 triage (only escalates flagged claims to strict when both are set)
-    light_llm_provider: Literal["anthropic", "ollama"] = "ollama"
+    light_llm_provider: LLMProvider = "ollama"
     light_llm_model: str | None = None
-    strict_llm_provider: Literal["anthropic", "ollama"] = "anthropic"
+    strict_llm_provider: LLMProvider = "anthropic"
     strict_llm_model: str | None = None
     anthropic_api_key: str | None = None
+    gemini_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"
     # Context window (tokens) for prompt and answer. Larger uses more memory.
     ollama_num_ctx: int = 16384
