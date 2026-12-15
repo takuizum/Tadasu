@@ -86,6 +86,7 @@ npm run build
 - **API はローカルの自分のブラウザ専用**: ログインがないので、`main.local_only` で Host が `ALLOWED_HOSTS`（localhost / 127.0.0.1 / ::1）以外を拒否し（DNS リバインディング対策）、Origin 付きの更新系リクエストは自ページか `CORS_ORIGINS` からのものだけ通す。JSON 以外の本文を受ける API（PDF アップロード）は Content-Type を必ず検査する（text/plain などはプリフライトなしで他サイトから送れる）。`./tadasu` は 127.0.0.1 固定で、`--host` は意図的に用意していない。テストの TestClient は `base_url="http://localhost:8000"` にしている。
 - **秘密の値は API から返さない**: APIキーと `PAPERPILE_BIB_URL`（URL にトークンを含む）は `SecretsSet` で設定済みかどうかだけを返し、エラー文にも値を入れない。画面から変えられる項目は `SettingsUpdate` に並べたものだけで、`ALLOWED_HOSTS` / `CORS_ORIGINS` は加えない（加えるとアクセス制限を画面から外せてしまう）。
 - **接続テストに原稿を送らない**: `POST /api/settings/test`（`services/connection_test.py`）は固定の例文だけを送り、何も保存しない。未保存の値も `_checked` / `_build` を通して保存時と同じ検査をする。例文は `SYSTEM_PROMPT` の判定例と重ならない話題にする。
+- **モデルの一覧は各サービスから取る**（`services/model_list.py`、`POST /api/settings/models`）: モデル名を画面に直書きしない。Claude は構造化出力に対応するものだけ、Gemini は名前で画像・音声用などを除く（API に区別する項目がない）、Ollama は `capabilities` で埋め込み用と分ける。一覧が取れなくても手入力で設定できるようにしておく。
 - **数値の設定は範囲と初期値を揃える**: `config.Settings` の初期値、`SettingsUpdate` の範囲と初期値（テストで照合）、`SettingsPanel.tsx` の `ADVANCED` の範囲。
 - **`.env` に書く値は読み戻して確かめる**: `updated_text` は書く前に python-dotenv で読み直し、値が変わるなら保存しない（`${...}` は引用符の中でも展開されるので拒否する）。改行を含む値を通すと別の設定を書き込める。
 - **Anthropic / Gemini のキーがなければ送信前に止める**: `api_key=None` で SDK を作ると、SDK がこのマシンの別の認証情報を探し、設定が壊れていると起動時に例外になる。`MissingKeyLLM` を使う。

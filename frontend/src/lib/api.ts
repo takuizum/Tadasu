@@ -2,7 +2,8 @@ import type {
   CitationCandidate,
   ConnectionTarget,
   ConnectionTestResult,
-  OllamaModels,
+  LLMProvider,
+  ModelList,
   PaperpileStatus,
   SettingsInfo,
   SettingsUpdate,
@@ -78,4 +79,10 @@ export const testConnection = (target: ConnectionTarget, changes: SettingsUpdate
     body: JSON.stringify({ target, changes }),
   });
 
-export const getOllamaModels = () => request<OllamaModels>("/api/settings/ollama-models");
+/** Models the service offers, with the given unsaved changes (key, URL) */
+export const listModels = (provider: LLMProvider, changes: SettingsUpdate) =>
+  request<ModelList>("/api/settings/models", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ provider, changes }),
+  });

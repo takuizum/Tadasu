@@ -1,14 +1,15 @@
 import { type FormEvent, type ReactNode, useCallback, useEffect, useRef, useState } from "react";
-import { getOllamaModels, getSettings, testConnection, updateSettings } from "../lib/api";
+import { getSettings, listModels, testConnection, updateSettings } from "../lib/api";
 import type {
   ConnectionTarget,
   ConnectionTestResult,
   EditableSettings,
-  OllamaModels,
+  ModelList,
   SecretsSet,
   SettingsInfo,
   SettingsUpdate,
 } from "../types/factcheck";
+import { ModelPicker, type PickerOption } from "./ModelPicker";
 
 interface Props {
   /** Called after settings were saved and applied, so the document can be re-checked. */
@@ -17,11 +18,24 @@ interface Props {
 
 type Provider = EditableSettings["strict_llm_provider"];
 
-const MODEL_OPTIONS: Record<Provider, { placeholder: string; list?: string }> = {
-  anthropic: { placeholder: "例: claude-opus-5-5" },
-  gemini: { placeholder: "例: gemini-4-hydrogen" },
-  ollama: { placeholder: "例: qwen3:4b-instruct", list: "ollama-models" },
+const MODEL_EXAMPLE: Record<Provider, string> = {
+  anthropic: "例: claude-opus-5-5",
+  gemini: "例: gemini-4-hydrogen",
+  ollama: "例: qwen3:4b-instruct",
 };
+
+/** The setting that decides which models a service can list */
+const ACCESS_FIELD = {
+  anthropic: "anthropic_api_key",
+  gemini: "gemini_api_key",
+  ollama: "ollama_base_url",
+} as const satisfies Record<Provider, keyof SettingsUpdate>;
+
+/** The two measured in backend/eval/README.md */
+const RERANKERS: PickerOption[] = [
+  { id: "jinaai/jina-reranker-v2-base-multilingual", label: "jina v2 多言語・非商用のみ" },
+  { id: "BAAI/bge-reranker-v2-m3-int8", label: "bge v2 m3・商用可" },
+];
 
 const INPUT =
   "w-full rounded border border-slate-300 bg-white px-2 py-1 disabled:bg-slate-100 disabled:text-slate-500";
@@ -115,7 +129,8 @@ export function SettingsPanel({ onSaved }: Props) {
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   // Only what the user changed; everything else is left alone on save
   const [edits, setEdits] = useState<SettingsUpdate>({});
-  const [ollama, setOllama] = useState<OllamaModels | null>(null);
+  const [lists, setLists] = useState<Partial<Record<Provider, ModelList | "loading">>>({});
+  const listRequest = useRef<Partial<Record<Provider, number>>>({});
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -126,20 +141,38 @@ export function SettingsPanel({ onSaved }: Props) {
   const revision = useRef(0);
   const [advancedOpen, setAdvancedOpen] = useState(false);
 
-  const loadModels = useCallback(async () => {
-    try {
-      setOllama(await getOllamaModels());
-    } catch {
-      setOllama({ reachable: false, models: [] });
+  const loadModels = useCallback(async (provider: Provider, unsaved: SettingsUpdate = {}) => {
+    const current = (listRequest.current[provider] ?? 0) + 1;
+    listRequest.current[provider] = current;
+    setLists((prev) => ({ ...prev, [provider]: "loading" }));
+    const field = ACCESS_FIELD[provider];
+    const changes = field in unsaved ? { [field]: unsaved[field] } : {};
+    const list = await listModels(provider, changes).catch(
+      (e: Error): ModelList => ({ ok: false, models: [], message: e.message }),
+    );
+    if (listRequest.current[provider] === current) {
+      setLists((prev) => ({ ...prev, [provider]: list }));
     }
   }, []);
 
+  /** Ask every service that is set up */
+  const loadAllModels = useCallback(
+    (secrets: SecretsSet) => {
+      void loadModels("ollama");
+      if (secrets.anthropic_api_key) void loadModels("anthropic");
+      if (secrets.gemini_api_key) void loadModels("gemini");
+    },
+    [loadModels],
+  );
+
   useEffect(() => {
     getSettings()
-      .then(setInfo)
+      .then((loaded) => {
+        setInfo(loaded);
+        loadAllModels(loaded.secrets_set);
+      })
       .catch((e: Error) => setMessage({ ok: false, text: e.message }));
-    void loadModels();
-  }, [loadModels]);
+  }, [loadAllModels]);
 
   if (!info) {
     return <p className="p-3 text-sm text-slate-500">{message?.text ?? "設定を読み込み中…"}</p>;
@@ -172,11 +205,12 @@ export function SettingsPanel({ onSaved }: Props) {
     setBusy(true);
     setMessage(null);
     try {
-      setInfo(await updateSettings(edits));
+      const saved = await updateSettings(edits);
+      setInfo(saved);
       setEdits({});
       setMessage({ ok: true, text: "保存しました。新しい設定で検証し直します。" });
       onSaved();
-      void loadModels();
+      loadAllModels(saved.secrets_set);
     } catch (err) {
       setMessage({ ok: false, text: (err as Error).message });
     } finally {
@@ -236,7 +270,7 @@ export function SettingsPanel({ onSaved }: Props) {
   const text = (
     name: Exclude<keyof EditableSettings, "paperpile_auto_sync" | NumberField>,
     label: string,
-    options: { placeholder?: string; hint?: ReactNode; list?: string } = {},
+    options: { placeholder?: string; hint?: ReactNode; onBlur?: () => void } = {},
   ) =>
     field(
       name,
@@ -246,7 +280,7 @@ export function SettingsPanel({ onSaved }: Props) {
         value={form[name] ?? ""}
         onChange={(e) => set(name, e.target.value as never)}
         placeholder={options.placeholder}
-        list={options.list}
+        onBlur={options.onBlur}
         disabled={locked(name)}
         autoComplete="off"
         spellCheck={false}
@@ -276,7 +310,7 @@ export function SettingsPanel({ onSaved }: Props) {
       hint,
     );
 
-  const secret = (name: keyof SecretsSet, hint?: ReactNode) => {
+  const secret = (name: keyof SecretsSet, hint?: ReactNode, onEntered?: () => void) => {
     const removing = edits[name] === "";
     return (
       <div className="space-y-0.5">
@@ -299,6 +333,7 @@ export function SettingsPanel({ onSaved }: Props) {
                   ? "設定済み（変更するときだけ入力）"
                   : "未設定"
             }
+            onBlur={() => edits[name] && onEntered?.()}
             disabled={locked(name)}
             autoComplete="new-password"
             className={INPUT}
@@ -320,13 +355,86 @@ export function SettingsPanel({ onSaved }: Props) {
     );
   };
 
+  const changeProvider = (
+    name: "strict_llm_provider" | "light_llm_provider",
+    value: Provider,
+  ) => {
+    set(name, value);
+    // A model name of one service means nothing to another
+    const model = name === "strict_llm_provider" ? "strict_llm_model" : "light_llm_model";
+    if (value === info.values[name]) unset(model);
+    else set(model, "");
+    if (!lists[value] && (value === "ollama" || info.secrets_set[ACCESS_FIELD[value]])) {
+      void loadModels(value, edits);
+    }
+  };
+
+  const modelField = (
+    name: "strict_llm_model" | "light_llm_model" | "embedding_model" | "reranker_model",
+    label: string,
+    options: PickerOption[],
+    rest: { emptyLabel: string; placeholder: string; hint?: ReactNode },
+  ) =>
+    field(
+      name,
+      label,
+      <ModelPicker
+        key={options.length ? "list" : "text"}
+        value={form[name] ?? ""}
+        options={options}
+        emptyLabel={rest.emptyLabel}
+        placeholder={rest.placeholder}
+        disabled={locked(name)}
+        className={INPUT}
+        onChange={(value) => set(name, value)}
+      />,
+      rest.hint,
+    );
+
+  const modelsOf = (p: Provider) => {
+    const list = lists[p];
+    return list && list !== "loading" ? list.models : [];
+  };
+
+  const llmModel = (name: "strict_llm_model" | "light_llm_model", label: string, empty: string) => {
+    const p = form[name === "strict_llm_model" ? "strict_llm_provider" : "light_llm_provider"];
+    const list = lists[p];
+    const options = modelsOf(p).filter((m) => !m.embedding);
+    const needsKey = p !== "ollama" && !info.secrets_set[ACCESS_FIELD[p]] && !edits[ACCESS_FIELD[p]];
+    return (
+      <div className="space-y-0.5">
+        {modelField(name, label, options, { emptyLabel: empty, placeholder: MODEL_EXAMPLE[p] })}
+        <p className="text-xs text-slate-500">
+          {needsKey
+            ? "APIキーを入れると、使えるモデルを一覧から選べます。"
+            : list === undefined
+              ? "キーの入力欄から離れると、一覧を取得します。"
+              : list === "loading"
+                ? "一覧を取得中…"
+                : !list.ok
+                ? `一覧を取得できません: ${list.message}`
+                : options.length === 0
+                  ? p === "ollama"
+                    ? "判定に使えるモデルが入っていません。ターミナルで ollama pull qwen3:4b-instruct を実行してください。"
+                    : "使えるモデルが見つかりませんでした。"
+                  : `${options.length} 件から選べます。`}{" "}
+          {!needsKey && list !== "loading" && (
+            <button type="button" onClick={() => void loadModels(p, edits)} className="underline">
+              一覧を更新
+            </button>
+          )}
+        </p>
+      </div>
+    );
+  };
+
   const provider = (name: "strict_llm_provider" | "light_llm_provider") =>
     field(
       name,
       "使うサービス",
       <select
         value={form[name]}
-        onChange={(e) => set(name, e.target.value as Provider)}
+        onChange={(e) => changeProvider(name, e.target.value as Provider)}
         disabled={locked(name)}
         className={INPUT}
       >
@@ -336,8 +444,6 @@ export function SettingsPanel({ onSaved }: Props) {
       </select>,
     );
 
-  const modelOptions = (p: Provider) => MODEL_OPTIONS[p];
-
   const chosen = (p: Provider) => form.strict_llm_provider === p || form.light_llm_provider === p;
   const uses = (p: Provider) =>
     (!!form.strict_llm_model && form.strict_llm_provider === p) ||
@@ -345,21 +451,17 @@ export function SettingsPanel({ onSaved }: Props) {
 
   return (
     <form onSubmit={onSubmit} className="space-y-4 p-3 text-sm">
-      <datalist id="ollama-models">
-        {ollama?.models.map((m) => <option key={m} value={m} />)}
-      </datalist>
-
       <Section title="照合に使う LLM">
         {provider("strict_llm_provider")}
-        {text("strict_llm_model", "モデル（空にすると照合しない）", modelOptions(form.strict_llm_provider))}
-        {(chosen("anthropic") || info.secrets_set.anthropic_api_key) && secret("anthropic_api_key")}
+        {(chosen("anthropic") || info.secrets_set.anthropic_api_key) && secret("anthropic_api_key", undefined, () => void loadModels("anthropic", edits))}
+        {(chosen("gemini") || info.secrets_set.gemini_api_key) && secret("gemini_api_key", undefined, () => void loadModels("gemini", edits))}
+        {llmModel("strict_llm_model", "モデル", "選んでください（選ばないと照合しません）")}
         {uses("anthropic") && (
           <Note>
             Claude を使うと、検証する文・その段落・見つかった根拠（論文の本文の一部を含む）が Anthropic
             に送られます。
           </Note>
         )}
-        {(chosen("gemini") || info.secrets_set.gemini_api_key) && secret("gemini_api_key")}
         {chosen("gemini") && (
           <Note>
             Gemini を使うと、検証する文・その段落・見つかった根拠（論文の本文の一部を含む）が Google
@@ -394,7 +496,7 @@ export function SettingsPanel({ onSaved }: Props) {
               軽いモデルが「要修正」とした文だけを、上のモデルで確かめます。軽いモデルが見逃した誤りは、そのまま残ります。
             </p>
             {provider("light_llm_provider")}
-            {text("light_llm_model", "軽いモデル（空にすると使わない）", modelOptions(form.light_llm_provider))}
+            {llmModel("light_llm_model", "軽いモデル", "使わない")}
             {testButton("light_llm", !form.light_llm_model, "軽いモデルを、同じ例文で試します。")}
           </div>
         </details>
@@ -403,14 +505,15 @@ export function SettingsPanel({ onSaved }: Props) {
       <Section title="Ollama">
         {text("ollama_base_url", "接続先 URL", {
           hint: "別のマシンを指定すると、文章と根拠がそのマシンに送られます。",
+          onBlur: () => "ollama_base_url" in edits && void loadModels("ollama", edits),
         })}
         <p className="text-xs text-slate-600">
-          {ollama === null
+          {lists.ollama === undefined || lists.ollama === "loading"
             ? "確認中…"
-            : ollama.reachable
-              ? `接続できました。インストール済み: ${ollama.models.join("、") || "なし"}`
+            : lists.ollama.ok
+              ? `接続できました。インストール済み: ${lists.ollama.models.map((m) => m.id).join("、") || "なし"}`
               : "接続できません。Ollama を使う場合は起動してください。"}{" "}
-          <button type="button" onClick={() => void loadModels()} className="underline">
+          <button type="button" onClick={() => void loadModels("ollama", edits)} className="underline">
             再確認
           </button>
         </p>
@@ -456,14 +559,20 @@ export function SettingsPanel({ onSaved }: Props) {
         {form.search_provider === "semantic_scholar" && secret("semantic_scholar_api_key")}
         {form.search_provider !== "none" &&
           testButton("search", false, "決まった語句で1回検索します。書いている文章は送りません。")}
-        {text("embedding_model", "埋め込みモデル（Ollama。空にすると、日本語の文に合う英語論文を見落としやすい）", {
-          placeholder: "例: qwen3-embedding:0.6b",
-          list: "ollama-models",
-          hint: "言い換えた文や、日本語の文から英語の論文も探せるようになります。変えるとベクトルを作り直します。",
-        })}
-        {text("reranker_model", "リランカー（空なら絞り込まない）", {
+        {modelField(
+          "embedding_model",
+          "埋め込みモデル（Ollama）",
+          modelsOf("ollama").filter((m) => m.embedding),
+          {
+            emptyLabel: "使わない（日本語の文に合う英語論文を見落としやすい）",
+            placeholder: "例: qwen3-embedding:0.6b",
+            hint: "言い換えた文や、日本語の文から英語の論文も探せるようになります。変えるとベクトルを作り直します。",
+          },
+        )}
+        {modelField("reranker_model", "リランカー", RERANKERS, {
+          emptyLabel: "使わない（根拠を絞り込まない）",
           placeholder: "例: jinaai/jina-reranker-v2-base-multilingual",
-          hint: "関係のない根拠を捨てます。初回は約1GBのモデルを Hugging Face からダウンロードします。例のモデルは非商用ライセンスです。",
+          hint: "関係のない根拠を捨てます。初めて使うときは、大きなモデル（約1GB）を Hugging Face からダウンロードします。",
         })}
       </Section>
 

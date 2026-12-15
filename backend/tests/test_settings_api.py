@@ -4,12 +4,14 @@ import io
 from pathlib import Path
 
 import httpx
+import httpx2
 import pytest
+from anthropic import AsyncAnthropic
 from dotenv import dotenv_values
 
 from app.config import Settings, get_settings
 from app.schemas import SettingsUpdate
-from app.services import connection_test
+from app.services import connection_test, model_list
 from app.services.embeddings import QWEN3_QUERY_PREFIX, query_prefix
 from app.services.env_file import update_env_file, updated_text
 
@@ -211,11 +213,6 @@ def test_saving_waits_for_a_running_sync(client, env, monkeypatch):
     assert r.status_code == 409
 
 
-def test_ollama_models_when_not_running(client, env):
-    client.put("/api/settings", json={"llm_timeout_seconds": 30})  # reload with the closed port
-    assert client.get("/api/settings/ollama-models").json() == {"reachable": False, "models": []}
-
-
 # ---- advanced settings and connection test ----------------------------------------------
 
 
@@ -320,3 +317,103 @@ def test_connection_test_respects_locked_fields(client, env, monkeypatch):
     monkeypatch.setenv("OLLAMA_BASE_URL", "http://127.0.0.1:9")
     body = {"target": "strict_llm", "changes": {"ollama_base_url": "http://other:1"}}
     assert client.post("/api/settings/test", json=body).status_code == 422
+
+
+# ---- model lists ------------------------------------------------------------------------
+
+
+def models(client, provider, **changes):
+    r = client.post("/api/settings/models", json={"provider": provider, "changes": changes})
+    assert r.status_code == 200, r.text
+    return r.json()
+
+
+def use_http(client, monkeypatch, handler):
+    http = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(client.app.state, "http", http)
+
+
+def test_gemini_models_that_can_answer(client, env, monkeypatch):
+    def handler(request):
+        assert request.headers["x-goog-api-key"] == "SECRET" and "SECRET" not in str(request.url)
+        answers, other = ["generateContent"], ["embedContent"]
+        found = [
+            ("models/gemini-4-hydrogen", "Gemini 4 Hydrogen", answers),
+            ("models/gemini-4-hydrogen-image", "Image", answers),
+            ("models/gemini-embedding-001", "Embedding", other),
+            ("models/imagen-9", "Imagen", other),
+        ]
+        keys = ("name", "displayName", "supportedGenerationMethods")
+        return httpx.Response(
+            200, json={"models": [dict(zip(keys, m, strict=True)) for m in found]}
+        )
+
+    use_http(client, monkeypatch, handler)
+    result = models(client, "gemini", gemini_api_key="SECRET")
+    assert [m["id"] for m in result["models"]] == ["gemini-4-hydrogen"]
+    assert result["models"][0]["label"] == "Gemini 4 Hydrogen"
+    assert "GEMINI_API_KEY" not in env.read_text()
+
+
+def test_anthropic_models_that_can_answer(client, env, monkeypatch):
+    def model(name, lifecycle="active"):
+        return {
+            "type": "model",
+            "id": name,
+            "display_name": name.upper(),
+            "created_at": "2026-01-01T00:00:00Z",
+            "lifecycle": lifecycle,
+        }
+
+    def handler(request):
+        assert request.headers["authorization"] == "Bearer KEY"
+        data = [model("claude-a"), model("claude-b", "retired")]
+        body = {"data": data, "has_more": False, "first_id": "claude-a", "last_id": "claude-b"}
+        return httpx2.Response(200, json=body)
+
+    def fake_client(key):
+        transport = httpx2.MockTransport(handler)
+        return AsyncAnthropic(api_key=key, http_client=httpx2.AsyncClient(transport=transport))
+
+    monkeypatch.setattr(model_list, "_anthropic_client", fake_client)
+    result = models(client, "anthropic", anthropic_api_key="KEY")
+    assert result["ok"], result
+    assert [m["id"] for m in result["models"]] == ["claude-a"]
+
+
+def test_ollama_models_are_split_by_use(client, env, monkeypatch):
+    def handler(request):
+        assert request.url == "http://other:1/api/tags"  # the URL typed on the page
+        found = [
+            {"name": "qwen3", "capabilities": ["tools", "completion"]},
+            {"name": "bge-m3", "capabilities": ["embedding"]},
+            {"name": "nomic-embed-text"},  # older Ollama
+        ]
+        return httpx.Response(200, json={"models": found})
+
+    use_http(client, monkeypatch, handler)
+    result = models(client, "ollama", ollama_base_url="http://other:1")
+    kinds = {m["id"]: m["embedding"] for m in result["models"]}
+    assert kinds == {"qwen3": False, "bge-m3": True, "nomic-embed-text": True}
+
+
+@pytest.mark.parametrize(
+    ("provider", "response", "text"),
+    [
+        ("gemini", None, "APIキーが設定されていません"),
+        ("anthropic", None, "APIキーが設定されていません"),
+        ("ollama", httpx.Response(200, json={"x": 1}), "読み取れません"),
+        ("ollama", httpx.Response(200, text="<html>"), "読み取れません"),
+        ("ollama", httpx.ConnectError("refused"), "接続できません"),
+    ],
+)
+def test_no_model_list(client, env, monkeypatch, provider, response, text):
+    def handler(request):
+        assert response is not None, "nothing may be sent without a key"
+        if isinstance(response, Exception):
+            raise response
+        return response
+
+    use_http(client, monkeypatch, handler)
+    result = models(client, provider)
+    assert not result["ok"] and result["models"] == [] and text in result["message"]

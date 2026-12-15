@@ -239,6 +239,20 @@ class ConnectionTestResult(BaseModel):
     message: str
 
 
-class OllamaModels(BaseModel):
-    reachable: bool
-    models: list[str] = Field(default_factory=list)
+class ModelListRequest(BaseModel):
+    """The models a service offers, using the values on the page, saved or not."""
+
+    provider: LLMProvider
+    changes: SettingsUpdate = Field(default_factory=SettingsUpdate)
+
+
+class ModelChoice(BaseModel):
+    id: str
+    label: str
+    embedding: bool = False  # for vector search, cannot answer
+
+
+class ModelList(BaseModel):
+    ok: bool
+    models: list[ModelChoice] = Field(default_factory=list)
+    message: str | None = None  # why there is no list

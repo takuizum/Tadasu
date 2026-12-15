@@ -188,7 +188,16 @@ export interface ConnectionTestResult {
   message: string;
 }
 
-export interface OllamaModels {
-  reachable: boolean;
-  models: string[];
+export interface ModelChoice {
+  id: string;
+  label: string;
+  /** For vector search; cannot answer */
+  embedding: boolean;
+}
+
+export interface ModelList {
+  ok: boolean;
+  models: ModelChoice[];
+  /** Why there is no list */
+  message: string | null;
 }

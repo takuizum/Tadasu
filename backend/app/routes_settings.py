@@ -2,7 +2,7 @@
 
     GET /api/settings                → SettingsInfo (never contains API keys, only whether set)
     PUT /api/settings  (SettingsUpdate: only the changed fields) → SettingsInfo
-    GET /api/settings/ollama-models  → OllamaModels
+    POST /api/settings/models (ModelListRequest)    → ModelList
     POST /api/settings/test (ConnectionTestRequest) → ConnectionTestResult; saves nothing
 
 Only the fields of `SettingsUpdate` can be changed here. Access control settings
@@ -16,7 +16,6 @@ import os
 from pathlib import Path
 from urllib.parse import urlparse
 
-import httpx
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import ValidationError
 
@@ -26,7 +25,8 @@ from app.schemas import (
     ConnectionTestRequest,
     ConnectionTestResult,
     EditableSettings,
-    OllamaModels,
+    ModelList,
+    ModelListRequest,
     SecretsSet,
     SettingsInfo,
     SettingsUpdate,
@@ -34,6 +34,7 @@ from app.schemas import (
 from app.services.connection_test import check_llm, check_search
 from app.services.embeddings import QWEN3_QUERY_PREFIX
 from app.services.env_file import update_env_file
+from app.services.model_list import list_models
 from app.services.retriever import Retriever
 
 router = APIRouter(prefix="/api/settings")
@@ -184,14 +185,7 @@ async def test_connection(body: ConnectionTestRequest, request: Request) -> Conn
     return await check_llm("strict" if body.target == "strict_llm" else "light", settings)
 
 
-@router.get("/ollama-models", response_model=OllamaModels)
-async def ollama_models(request: Request) -> OllamaModels:
-    """Models installed in the configured Ollama, for the model pickers."""
-    base = request.app.state.settings.ollama_base_url.rstrip("/")
-    try:
-        r = await request.app.state.http.get(f"{base}/api/tags", timeout=3)
-        r.raise_for_status()
-        names = sorted(str(m["name"]) for m in r.json()["models"])
-    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError):
-        return OllamaModels(reachable=False)
-    return OllamaModels(reachable=True, models=names)
+@router.post("/models", response_model=ModelList)
+async def available_models(body: ModelListRequest, request: Request) -> ModelList:
+    settings = _build(await _checked(body.changes))
+    return await list_models(body.provider, settings, request.app.state.http)
