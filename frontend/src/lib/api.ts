@@ -2,7 +2,12 @@ import type { CitationCandidate, PaperpileStatus, SourceInfo } from "../types/fa
 
 /** fetch that throws with the backend's `detail` message on non-2xx responses. */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, init);
+  let res: Response;
+  try {
+    res = await fetch(path, init);
+  } catch {
+    throw new Error("サーバーに接続できませんでした（サーバーが起動しているか確認してください）。");
+  }
   if (!res.ok) {
     let detail = `HTTP ${res.status}`;
     try {

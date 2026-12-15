@@ -60,4 +60,5 @@ def test_ollama_sends_schema_format_and_parses_content():
     out = asyncio.run(OllamaLLM("qwen", client).generate("sys", "q", Out))
     assert out == Out(answer="ok")
     assert seen["format"]["required"] == ["answer"] and seen["stream"] is False
+    assert seen["think"] is False
     assert seen["messages"][0] == {"role": "system", "content": "sys"}

@@ -72,6 +72,8 @@ class VerificationResult(BaseModel):
     probability: float | None = Field(default=None, ge=0, le=1)
     evidence: list[Evidence] = Field(default_factory=list)
     suggestion: str | None = None
+    # Non-null when verification failed due to an operational/LLM error rather than lack of evidence
+    error: str | None = None
 
 
 # ---- user-added sources -----------------------------------------------------------------
@@ -125,3 +127,21 @@ class CitationCandidate(BaseModel):
     title: str
     authors: str | None = None
     year: int | None = None
+
+
+# ---- system diagnostics -----------------------------------------------------------------
+
+
+class DiagnosticIssue(BaseModel):
+    level: Literal["error", "warning"]
+    code: str
+    message: str
+
+
+class SystemDiagnostics(BaseModel):
+    llm_configured: bool
+    llm_label: str | None = None
+    has_any_sources: bool
+    local_sources_count: int
+    search_provider: str
+    issues: list[DiagnosticIssue] = Field(default_factory=list)

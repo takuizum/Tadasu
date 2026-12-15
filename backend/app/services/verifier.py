@@ -31,7 +31,7 @@ from app.config import Settings
 from app.db.sqlite_store import SqliteStore
 from app.schemas import Claim, Evidence, VerificationResult, VerificationStatus
 from app.services.claim_extractor import extract_citation_keys
-from app.services.llm import StructuredLLM, make_llm
+from app.services.llm import StructuredLLM, describe_llm_error, make_llm
 
 log = logging.getLogger(__name__)
 
@@ -329,14 +329,28 @@ class Verifier:
                 return
 
         # Single-stage (either strict_llm alone, light_llm alone, or light_llm errored)
+        use_strict = self.llm is not None
         active_llm = self.llm or self.light_llm
-        active_tag = self.strict_tag if self.llm is not None else self.light_tag
+        active_tag = self.strict_tag if use_strict else self.light_tag
+        active_provider = (
+            self.settings.strict_llm_provider if use_strict else self.settings.light_llm_provider
+        )
+        active_model = (
+            self.settings.strict_llm_model if use_strict else self.settings.light_llm_model
+        )
         assert active_llm is not None
         try:
             verdict = await self._call_or_cached(active_llm, active_tag, prompt)
         except Exception as e:
             log.warning("LLM verification failed for %s: %s", claim.id, e)
-            yield self._unverified(claim, evidence, f"LLM照合に失敗しました: {e}", 0)
+            msg = describe_llm_error(
+                e,
+                active_provider,
+                active_model,
+                self.settings.ollama_base_url,
+                self.settings.llm_timeout_seconds,
+            )
+            yield self._unverified(claim, evidence, msg, 0, error=msg)
             return
         yield self._to_result(claim, evidence, verdict)
 
@@ -351,7 +365,12 @@ class Verifier:
 
     @staticmethod
     def _unverified(
-        claim: Claim, evidence: list[Evidence], rationale: str, priority: int = 1
+        claim: Claim,
+        evidence: list[Evidence],
+        rationale: str,
+        priority: int = 1,
+        *,
+        error: str | None = None,
     ) -> VerificationResult:
         return VerificationResult(
             claim=claim,
@@ -359,6 +378,7 @@ class Verifier:
             rewrite_priority=priority,
             rationale=rationale,
             evidence=evidence,
+            error=error,
         )
 
     @staticmethod

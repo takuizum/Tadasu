@@ -27,7 +27,8 @@ from app.db.sqlite_store import SqliteStore
 from app.routes_papers import router as papers_router
 from app.routes_papers import watch_paperpile
 from app.routes_sources import router as sources_router
-from app.schemas import CheckJob, CheckRequest
+from app.schemas import CheckJob, CheckRequest, SystemDiagnostics
+from app.services.diagnostics import collect_diagnostics
 from app.services.embeddings import backfill_in_background, make_vector_index
 from app.services.pipeline import Pipeline
 from app.services.reranker import FastEmbedReranker, make_reranker
@@ -138,6 +139,13 @@ app.include_router(papers_router)
 @app.get("/api/health")
 async def health() -> dict[str, str]:
     return {"status": "ok"}
+
+
+@app.get("/api/diagnostics", response_model=SystemDiagnostics)
+async def diagnostics(request: Request) -> SystemDiagnostics:
+    return await collect_diagnostics(
+        request.app.state.settings, request.app.state.store, request.app.state.http
+    )
 
 
 @app.post("/api/check", response_model=CheckJob)

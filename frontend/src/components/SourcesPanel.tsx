@@ -58,10 +58,10 @@ export function SourcesPanel({ onChanged }: Props) {
     if (await run("ページを取得中…", () => addUrlSource(url.trim()))) setUrl("");
   };
 
-  const onFiles = async (files: FileList | null) => {
-    if (!files?.length) return;
+  const onFiles = async (files: File[]) => {
+    if (!files.length) return;
     await run(`PDFを読み込み中…（${files.length} 件）`, async () => {
-      for (const f of Array.from(files)) await uploadPdfSource(f);
+      for (const f of files) await uploadPdfSource(f);
     });
   };
 
@@ -175,8 +175,9 @@ export function SourcesPanel({ onChanged }: Props) {
           className="hidden"
           disabled={busy !== null}
           onChange={(e) => {
-            void onFiles(e.target.files);
+            const selected = Array.from(e.target.files ?? []);
             e.target.value = "";
+            void onFiles(selected);
           }}
         />
       </label>

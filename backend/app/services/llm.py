@@ -11,9 +11,10 @@ from __future__ import annotations
 
 from typing import Literal, Protocol, TypeVar
 
+import anthropic
 import httpx
 from anthropic import AsyncAnthropic
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
 
@@ -74,6 +75,7 @@ class OllamaLLM:
             "/api/chat",
             json={
                 "model": self.model,
+                "think": False,
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
@@ -85,6 +87,61 @@ class OllamaLLM:
         )
         r.raise_for_status()
         return output.model_validate_json(r.json()["message"]["content"])
+
+
+def describe_llm_error(
+    exc: BaseException,
+    provider: str,
+    model: str | None,
+    ollama_base_url: str = "http://localhost:11434",
+    timeout_seconds: float = 120.0,
+) -> str:
+    """Turn raw SDK / HTTP / validation errors into actionable Japanese messages for the UI."""
+    label = f"{provider}/{model}" if model else provider
+
+    if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
+        return "Anthropic APIキーが無効または権限がありません（.env の ANTHROPIC_API_KEY を確認してください）。"
+    if isinstance(exc, anthropic.NotFoundError):
+        return f"Anthropic のモデル「{model or label}」が見つかりません（.env のモデル名を確認してください）。"
+    if isinstance(exc, anthropic.RateLimitError):
+        return "Anthropic API のレート制限または利用上限に達しました。しばらく待ってから再試行してください。"
+    if isinstance(exc, (anthropic.APITimeoutError, httpx.TimeoutException, TimeoutError)):
+        extra = f"（{exc}）" if str(exc) else ""
+        return (
+            f"LLM（{label}）の応答がタイムアウトしました（上限 {int(timeout_seconds)} 秒）{extra}。"
+            "ローカルCPU実行で時間がかかっている場合は LLM_TIMEOUT_SECONDS を延ばすか、"
+            "軽量モデル・クラウドAPIへの切替を検討してください。"
+        )
+    if isinstance(exc, anthropic.APIConnectionError):
+        return "Anthropic API に接続できませんでした。ネットワーク接続を確認してください。"
+    if isinstance(exc, anthropic.APIStatusError):
+        return f"Anthropic API エラーが発生しました（HTTP {exc.status_code}）。"
+    if isinstance(exc, anthropic.AnthropicError):
+        if "api_key" in str(exc).lower():
+            return "Anthropic APIキーが設定されていません（.env に ANTHROPIC_API_KEY を設定してください）。"
+        return f"Anthropic クライアントエラー: {exc}"
+
+    if isinstance(exc, httpx.ConnectError):
+        return f"Ollama（{ollama_base_url}）に接続できません。Ollama が起動しているか確認してください。"
+    if isinstance(exc, httpx.HTTPStatusError):
+        code = exc.response.status_code
+        detail = ""
+        try:
+            body = exc.response.json()
+            if isinstance(body, dict) and isinstance(body.get("error"), str):
+                detail = body["error"]
+        except Exception:
+            detail = ""
+        if code == 404 or "not found" in detail.lower():
+            cmd = f"ollama pull {model}" if model else "ollama list"
+            return f"Ollama にモデル「{model or label}」が見つかりません（`{cmd}` を実行するかモデル名を確認してください）。"
+        suffix = f": {detail}" if detail else "。"
+        return f"Ollama リクエストエラー（HTTP {code}）{suffix}"
+    if isinstance(exc, httpx.HTTPError):
+        return f"LLM（{label}）との通信中にエラーが発生しました（{type(exc).__name__}）。"
+    if isinstance(exc, (ValidationError, LLMError)):
+        return f"LLM（{label}）から有効な構造化出力を受け取れませんでした。対応モデルか確認してください。"
+    return f"LLM照合に失敗しました: {exc}"
 
 
 def make_llm(

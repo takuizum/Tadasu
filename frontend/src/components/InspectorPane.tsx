@@ -5,6 +5,8 @@ import { safeHref } from "../lib/safeUrl";
 
 interface Props {
   results: PlacedResult[];
+  /** Warning when LLM verification is unconfigured or failing (otherwise hidden when showAll=false) */
+  llmNotice?: string | null;
   activeId: string | null;
   /** true: also list claims judged likely (not highlighted in the editor) */
   showAll: boolean;
@@ -15,9 +17,15 @@ interface Props {
 }
 
 export function InspectorPane(props: Props) {
-  const { results, activeId, showAll, onShowAllChange, onSelect, onApply, onApprove } = props;
+  const { results, llmNotice, activeId, showAll, onShowAllChange, onSelect, onApply, onApprove } =
+    props;
   return (
     <div className="space-y-3 p-3">
+      {llmNotice && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900">
+          ⚠ {llmNotice}
+        </div>
+      )}
       <label className="flex items-center gap-1 text-xs text-slate-600">
         <input type="checkbox" checked={showAll} onChange={(e) => onShowAllChange(e.target.checked)} />
         確からしい文も表示する（通常は「不確か」「疑わしい」と手動検証の文だけ）

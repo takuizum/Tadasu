@@ -49,11 +49,20 @@ ROUTES = {
 
 
 def test_fetch_html_keeps_main_text_and_decodes_shift_jis():
-    src = asyncio.run(fetch_url("https://ex.jp/boil", mock_client(ROUTES)))
+    seen_ua: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen_ua.append(request.headers.get("user-agent", ""))
+        return ROUTES.get(str(request.url), httpx.Response(404))
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    src = asyncio.run(fetch_url("https://ex.jp/boil", client))
     text = " ".join(t for _, t in src.pages)
     assert "富士山の山頂" in text and "お問い合わせ" not in text
     assert src.title == "水の沸点" and src.url == "https://ex.jp/boil"
     assert all(page == 0 for page, _ in src.pages)
+    # Wikimedia 403s User-Agents without a project/contact URL
+    assert "https://" in seen_ua[0] and "compatible;" not in seen_ua[0]
 
 
 def test_fetch_pdf_url():

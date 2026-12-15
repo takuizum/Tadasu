@@ -165,6 +165,14 @@ export default function App() {
     return listed.filter((r) => r.from <= cursor && cursor <= r.to);
   }, [results, scope, cursor, showAll]);
 
+  const llmNotice = useMemo(() => {
+    if (results.some((r) => r.rationale.includes("LLM照合は未設定"))) {
+      return "LLM照合が未設定のため、根拠検索のみ行われすべての文が「未評価」になっています。.env に STRICT_LLM_MODEL を設定してください。";
+    }
+    const failed = results.find((r) => r.rationale.startsWith("LLM照合に失敗しました"));
+    return failed ? failed.rationale : null;
+  }, [results]);
+
   const onApply = (r: PlacedResult) => {
     if (!r.suggestion) return;
     const ok = editorRef.current?.replace(r.from, r.to, r.claim.text, r.suggestion);
@@ -255,6 +263,7 @@ export default function App() {
             {tab === "results" ? (
               <InspectorPane
                 results={visible}
+                llmNotice={llmNotice}
                 activeId={activeId}
                 showAll={showAll}
                 onShowAllChange={setShowAll}
