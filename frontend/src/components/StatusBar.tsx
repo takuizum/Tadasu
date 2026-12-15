@@ -42,12 +42,12 @@ export function StatusBar({
   ];
   return (
     <footer className="flex items-center gap-4 border-t border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-600">
-      <span>
+      <span className={status === "error" ? undefined : "shrink-0 whitespace-nowrap"}>
         {status === "checking" && "⏳ 検証中…"}
         {status === "idle" && "✓ 待機中"}
         {status === "error" && <span className="text-red-600">⚠ {error}</span>}
       </span>
-      <span className="flex items-center gap-1">
+      <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
         {chips.map((c) => (
           <span key={String(c.key)} className={`rounded px-1.5 py-0.5 ${c.badgeClass}`}>
             {c.label} {counts.get(c.key) ?? 0}
@@ -56,7 +56,7 @@ export function StatusBar({
         <span className="rounded bg-slate-200 px-1.5 py-0.5">確認済み {approved}</span>
       </span>
       {problems > 0 && (
-        <button type="button" onClick={onShowProblems} className="text-amber-700 underline">
+        <button type="button" onClick={onShowProblems} className="shrink-0 whitespace-nowrap text-amber-700 underline">
           ⚠ 要対応 {problems}
         </button>
       )}
@@ -65,7 +65,7 @@ export function StatusBar({
           LLM: {llmLabel ?? "未設定"}
         </span>
       )}
-      <label className="ml-auto shrink-0 flex items-center gap-1">
+      <label className="ml-auto flex shrink-0 items-center gap-1">
         <input
           type="checkbox"
           checked={scope === "cursor"}

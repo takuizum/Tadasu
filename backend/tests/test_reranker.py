@@ -68,6 +68,20 @@ def test_cited_paper_stays_first_even_with_lower_score():
     assert [e.citation_key for e in evidence][:2] == ["b", "w"]  # b scores 0.5, w 1.0
 
 
+def test_best_passage_of_a_cited_paper_is_never_dropped():
+    # Evidence contradicting the claim scores low; without it the error would go unnoticed
+    s = store()
+    s.upsert_paper(
+        PaperMeta(path="d.pdf", title="Two", citation_key="d"),
+        [(1, "沸騰について。"), (2, "水は100度で沸騰する。"), (3, "沸騰の歴史。")],
+    )
+    r = Retriever(s, settings(reranker_min_score=1.1), reranker=FakeReranker())
+    evidence = asyncio.run(r.retrieve(claim("水は100度で沸騰する [@b; @d]。", ["b", "d"])))
+    assert {(e.citation_key, e.score) for e in evidence} == {("b", 0.5), ("d", 1.0)}
+    assert len(evidence) == 2
+    assert asyncio.run(r.retrieve(claim("水は100度で沸騰する。"))) == []
+
+
 def test_reranker_failure_keeps_evidence():
     fake = FakeReranker(fail=True)
     r = Retriever(store(), settings(), reranker=fake)

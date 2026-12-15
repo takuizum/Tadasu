@@ -4,11 +4,16 @@ from fastapi.testclient import TestClient
 from app.config import get_settings
 
 
-@pytest.fixture
-def client(tmp_path, monkeypatch):
-    # Away from the developer's .env: the settings API writes to it
+@pytest.fixture(autouse=True)
+def away_from_dotenv(tmp_path, monkeypatch):
+    """`Settings()` reads .env relative to the working directory. Using the developer's own
+    would call their real (possibly paid) LLM, and the settings API would overwrite it."""
     (tmp_path / "backend").mkdir()
     monkeypatch.chdir(tmp_path / "backend")
+
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
     monkeypatch.setenv("DB_PATH", str(tmp_path / "test.sqlite3"))
     monkeypatch.setenv("SOURCES_DIR", str(tmp_path / "sources"))
     monkeypatch.setenv("SEARCH_PROVIDER", "none")

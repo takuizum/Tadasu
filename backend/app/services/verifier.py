@@ -98,26 +98,26 @@ unverified の場合は 0.5 とする。
 判定例（Few-shot）:
 
 例1（日英照合・裏付けあり）
-主張: Transformerは再帰や畳み込みを排し、注意機構のみに基づくアーキテクチャとして提案された [@Vaswani2017-ab]。
-根拠 [1] (ローカル論文 @Vaswani2017-ab): We propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely.
+主張: 夜間の照明は渡り鳥の衝突を増やす [@Mori2018-aa]。
+根拠 [1] (ローカル論文 @Mori2018-aa): Artificial light at night significantly increased the number of collisions of migratory birds with buildings.
 出力:
 - status: "supported"
-- rationale: "根拠[1]にて、Transformerは再帰と畳み込みを完全に排し注意機構のみに基づくアーキテクチャとして提案されている。"
+- rationale: "根拠[1]は、夜間の人工照明が渡り鳥の建物への衝突を有意に増やしたと述べており、主張と一致する。"
 - probability: 0.97
 - rewrite_priority: 0
 - supporting_evidence: [1]
 - suggestion: null
 
-例2（数値・条件のズレ・矛盾または一部裏付け）
-主張: TransformerはWMT 2014英独翻訳タスクで41.8 BLEUを達成した [@Vaswani2017-ab]。
-根拠 [1] (ローカル論文 @Vaswani2017-ab): On the WMT 2014 English-to-German translation task, the big Transformer model achieves 28.4 BLEU. On the WMT 2014 English-to-French translation task, our model establishes a new single-model state-of-the-art BLEU score of 41.8.
+例2（向きが逆・矛盾）
+主張: 夜間の照明は渡り鳥の衝突を減らす [@Mori2018-aa]。
+根拠 [1] (ローカル論文 @Mori2018-aa): Artificial light at night significantly increased the number of collisions of migratory birds with buildings.
 出力:
 - status: "contradicted"
-- rationale: "根拠[1]によれば、41.8 BLEUは英仏翻訳タスクのスコアであり、英独翻訳タスクのスコアは28.4 BLEUである。"
-- probability: 0.05
+- rationale: "根拠[1]は衝突が有意に増えたと述べているが、主張は減ると述べており、向きが逆である。"
+- probability: 0.03
 - rewrite_priority: 3
 - supporting_evidence: [1]
-- suggestion: "TransformerはWMT 2014英独翻訳タスクで28.4 BLEU（英仏翻訳タスクで41.8 BLEU）を達成した [@Vaswani2017-ab]。"
+- suggestion: "夜間の照明は渡り鳥の衝突を増やす [@Mori2018-aa]。"
 
 例3（根拠と無関係）
 主張: 学習率はウォームアップ期間後にステップ数の平方根に反比例して減衰させた。

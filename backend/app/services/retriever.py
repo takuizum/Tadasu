@@ -98,17 +98,25 @@ class Retriever:
         return evidence
 
     async def _rerank(self, claim: Claim, evidence: list[Evidence]) -> list[Evidence]:
-        """Drop evidence the cross-encoder judges unrelated; best first, cited papers first."""
+        """Drop evidence the cross-encoder judges unrelated; best first, cited papers first.
+
+        The best passage of each cited paper is always kept: the author says it is relevant,
+        and one that contradicts the claim scores low exactly when it matters most.
+        """
         try:
             scores = await self.reranker.score(query_text(claim), [e.snippet for e in evidence])
         except Exception as e:  # model missing or broken: keep the unfiltered evidence
             log.warning("reranking failed, evidence not filtered: %s", e)
             return evidence
         cited = set(claim.citation_keys)
+        best = {
+            key: max((s for ev, s in zip(evidence, scores, strict=True) if ev.citation_key == key))
+            for key in cited & {ev.citation_key for ev in evidence}
+        }
         kept = [
             ev.model_copy(update={"score": round(s, 3)})
             for ev, s in zip(evidence, scores, strict=True)
-            if s >= self.settings.reranker_min_score
+            if s >= self.settings.reranker_min_score or s == best.get(ev.citation_key)
         ]
         kept.sort(key=lambda ev: (ev.citation_key not in cited, -ev.score))
         return kept

@@ -89,7 +89,7 @@ def test_new_env_file_is_private_and_existing_mode_is_kept(tmp_path):
     path.chmod(0o640)
     update_env_file(path, {"K": "2"})
     assert path.stat().st_mode & 0o777 == 0o640
-    assert [p.name for p in tmp_path.iterdir()] == [".env"]  # no temporary file left
+    assert [p.name for p in tmp_path.glob(".*")] == [".env"]  # no temporary file left
 
 
 # ---- API --------------------------------------------------------------------------------
