@@ -6,6 +6,8 @@ import { SourcesPanel } from "./components/SourcesPanel";
 import { type Scope, StatusBar } from "./components/StatusBar";
 import { approvalKey, useFactCheck } from "./hooks/useFactCheck";
 import { isFlagged } from "./lib/confidence";
+import { loadDocument, saveDocument } from "./lib/documentStore";
+import { type FileHandle, openTextFile, saveTextFile } from "./lib/fileAccess";
 import type { ManualRange } from "./lib/segments";
 import type { PlacedResult } from "./types/factcheck";
 
@@ -27,9 +29,20 @@ const INITIAL_DOC = `# Tadasu
 深層学習は2012年の ImageNet コンペティションを契機に大きく進展した [@krizhevsky2012]。
 `;
 
+const AUTOSAVE_DELAY_MS = 500;
+
 export default function App() {
   const editorRef = useRef<EditorHandle>(null);
-  const [doc, setDoc] = useState(INITIAL_DOC);
+  // Restored once: the editor owns the text afterwards
+  const [restored] = useState(() => loadDocument(INITIAL_DOC));
+  const [doc, setDoc] = useState(restored.doc);
+  // The file the text belongs to. The handle (write access) is not kept across reloads, so
+  // after a reload ⌘S asks where to save, suggesting the same name.
+  const [file, setFile] = useState<{ name: string | null; handle: FileHandle | null }>({
+    name: restored.fileName,
+    handle: null,
+  });
+  const [savedDoc, setSavedDoc] = useState<string | null>(restored.savedDoc);
   const [sentenceEnded, setSentenceEnded] = useState(false);
   const [cursor, setCursor] = useState(0);
   const [hasSelection, setHasSelection] = useState(false);
@@ -37,7 +50,7 @@ export default function App() {
   const [showAll, setShowAll] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [tab, setTab] = useState<"results" | "review" | "sources">("results");
-  const [manual, setManual] = useState<ManualRange[]>([]);
+  const [manual, setManual] = useState<ManualRange[]>(restored.manual);
   // Claim texts the user marked OK; kept across reloads
   const [approved, setApproved] = useState<ReadonlySet<string>>(loadApproved);
   const { results, sourceDoc, status, error, recheckAll } = useFactCheck(
@@ -50,6 +63,58 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(APPROVED_STORAGE_KEY, JSON.stringify([...approved]));
   }, [approved]);
+
+  // Autosave to the browser so a reload never loses text
+  useEffect(() => {
+    const t = setTimeout(
+      () => saveDocument({ doc, manual, fileName: file.name, savedDoc }),
+      AUTOSAVE_DELAY_MS,
+    );
+    return () => clearTimeout(t);
+  }, [doc, manual, file.name, savedDoc]);
+
+  const dirty = file.name !== null && doc !== savedDoc;
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const fileRef = useRef(file);
+  fileRef.current = file;
+
+  const confirmDiscard = () =>
+    !(file.name !== null && docRef.current !== savedDoc) ||
+    window.confirm("保存していない変更があります。破棄しますか？");
+
+  const openFile = async () => {
+    if (!confirmDiscard()) return;
+    try {
+      const opened = await openTextFile();
+      if (!opened) return;
+      editorRef.current?.load(opened.text);
+      setFile({ name: opened.name, handle: opened.handle });
+      setSavedDoc(opened.text);
+    } catch (e) {
+      alert(`ファイルを開けませんでした: ${(e as Error).message}`);
+    }
+  };
+
+  const newDocument = () => {
+    if (!confirmDiscard()) return;
+    editorRef.current?.load("");
+    setFile({ name: null, handle: null });
+    setSavedDoc(null);
+  };
+
+  const save = useCallback(async (saveAs = false) => {
+    const text = docRef.current;
+    try {
+      const saved = await saveTextFile(text, fileRef.current, saveAs);
+      if (!saved) return;
+      setFile(saved);
+      setSavedDoc(text);
+    } catch (e) {
+      alert(`保存できませんでした: ${(e as Error).message}`);
+    }
+  }, []);
+  const onSave = useCallback(() => void save(), [save]);
 
   const onCursor = useCallback((pos: number, selecting: boolean) => {
     setCursor(pos);
@@ -91,6 +156,29 @@ export default function App() {
     <div className="flex h-full flex-col">
       <main className="grid min-h-0 flex-1 grid-cols-[3fr_2fr]">
         <section className="flex min-h-0 flex-col border-r border-slate-200">
+          <div className="flex items-center gap-1 border-b border-slate-200 bg-white px-3 py-1 text-xs">
+            {(
+              [
+                ["新規", newDocument],
+                ["開く", openFile],
+                ["保存（⌘S）", () => save()],
+                ["名前を付けて保存", () => save(true)],
+              ] as const
+            ).map(([label, action]) => (
+              <button
+                key={label}
+                type="button"
+                onClick={action}
+                className="rounded px-2 py-1 text-slate-700 hover:bg-slate-100"
+              >
+                {label}
+              </button>
+            ))}
+            <span className="ml-2 truncate text-slate-500" title={file.name ?? undefined}>
+              {file.name ?? "（未保存の文書・ブラウザに自動保存）"}
+              {dirty && <span className="ml-1 text-amber-600">● 未保存の変更</span>}
+            </span>
+          </div>
           <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1 text-xs">
             <button
               type="button"
@@ -107,7 +195,8 @@ export default function App() {
           <div className="min-h-0 flex-1">
           <EditorPane
             ref={editorRef}
-            initialDoc={INITIAL_DOC}
+            initialDoc={restored.doc}
+            initialManual={restored.manual}
             results={results}
             sourceDoc={sourceDoc}
             activeId={activeId}
@@ -115,6 +204,7 @@ export default function App() {
             onCursor={onCursor}
             onManualChange={setManual}
             onApprove={approve}
+            onSave={onSave}
           />
           </div>
         </section>

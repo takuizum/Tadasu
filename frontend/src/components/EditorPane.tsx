@@ -1,5 +1,5 @@
 import { markdown } from "@codemirror/lang-markdown";
-import { EditorState, StateEffect, StateField } from "@codemirror/state";
+import { EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
 import {
   closeHoverTooltips,
   Decoration,
@@ -24,10 +24,14 @@ export interface EditorHandle {
   removeManual(id: string): void;
   /** Move the cursor to `pos` and scroll it into view */
   reveal(pos: number): void;
+  /** Replace the whole document (e.g. a file was opened); clears results and manual ranges */
+  load(doc: string): void;
 }
 
 interface Props {
   initialDoc: string;
+  /** Manual ranges restored with `initialDoc` */
+  initialManual: ManualRange[];
   results: PlacedResult[];
   /** Document text the result positions were computed against */
   sourceDoc: string;
@@ -38,6 +42,8 @@ interface Props {
   onManualChange(ranges: ManualRange[]): void;
   /** OK pressed on a hover card */
   onApprove(result: PlacedResult): void;
+  /** ⌘S / Ctrl+S */
+  onSave(): void;
 }
 
 const setDecorations = StateEffect.define<DecorationSet>();
@@ -57,6 +63,7 @@ const decorationField = StateField.define<DecorationSet>({
 
 const addManual = StateEffect.define<ManualRange>();
 const updateManual = StateEffect.define<{ id: string; enabled: boolean | null }>(); // null = remove
+const resetManual = StateEffect.define<ManualRange[]>();
 
 const manualField = StateField.define<ManualRange[]>({
   create: () => [],
@@ -72,6 +79,7 @@ const manualField = StateField.define<ManualRange[]>({
         .filter((r) => r.to > r.from); // the whole range was deleted
     }
     for (const e of tr.effects) {
+      if (e.is(resetManual)) next = e.value;
       if (e.is(addManual)) next = [...next, e.value].sort((a, b) => a.from - b.from);
       if (e.is(updateManual)) {
         const { id, enabled } = e.value;
@@ -95,6 +103,8 @@ const manualField = StateField.define<ManualRange[]>({
 });
 
 let manualSeq = 0;
+// Unique across reloads, since ranges are restored from the autosave
+const newManualId = () => `m${Date.now().toString(36)}-${++manualSeq}`;
 
 const SENTENCE_END_RE = /[。．！？!?.]\s*$/;
 
@@ -150,19 +160,30 @@ function addSelection(view: EditorView): boolean {
   const start = from + (text.length - text.trimStart().length);
   const end = to - (text.length - text.trimEnd().length);
   view.dispatch({
-    effects: addManual.of({ id: `m${++manualSeq}`, from: start, to: end, enabled: true }),
+    effects: addManual.of({ id: newManualId(), from: start, to: end, enabled: true }),
   });
   return true;
 }
 
 export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
-  { initialDoc, results, sourceDoc, activeId, onChange, onCursor, onManualChange, onApprove },
+  {
+    initialDoc,
+    initialManual,
+    results,
+    sourceDoc,
+    activeId,
+    onChange,
+    onCursor,
+    onManualChange,
+    onApprove,
+    onSave,
+  },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacks = useRef({ onChange, onCursor, onManualChange, onApprove });
-  callbacks.current = { onChange, onCursor, onManualChange, onApprove };
+  const callbacks = useRef({ onChange, onCursor, onManualChange, onApprove, onSave });
+  callbacks.current = { onChange, onCursor, onManualChange, onApprove, onSave };
 
   useEffect(() => {
     const view = new EditorView({
@@ -176,12 +197,22 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
           decorationField,
           manualField,
           claimHover((r) => callbacks.current.onApprove(r)),
+          // Above basicSetup's keymaps so the browser's own ⌘S never fires
+          Prec.high(
           keymap.of([
             {
               key: "Mod-Shift-Enter",
               run: (v) => addSelection(v),
             },
-          ]),
+            {
+              key: "Mod-s",
+              preventDefault: true,
+              run: () => {
+                callbacks.current.onSave();
+                return true;
+              },
+            },
+          ])),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               let inserted = "";
@@ -199,8 +230,9 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
       }),
     });
     viewRef.current = view;
+    if (initialManual.length > 0) view.dispatch({ effects: resetManual.of(initialManual) });
     return () => view.destroy();
-    // initialDoc is only the starting content; the editor owns the document afterwards
+    // initialDoc/initialManual are only the starting content; the editor owns them afterwards
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -219,6 +251,17 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
     },
     removeManual(id) {
       viewRef.current?.dispatch({ effects: updateManual.of({ id, enabled: null }) });
+    },
+    load(doc) {
+      const view = viewRef.current;
+      if (!view) return;
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: doc },
+        selection: { anchor: 0 },
+        effects: [resetManual.of([]), setDecorations.of(Decoration.none)],
+        scrollIntoView: true,
+      });
+      view.focus();
     },
     reveal(pos) {
       const view = viewRef.current;
