@@ -11,11 +11,17 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("SEARCH_PROVIDER", "none")
     monkeypatch.setenv("STRICT_LLM_MODEL", "")  # never call a real LLM from tests
     monkeypatch.setenv("LIGHT_LLM_MODEL", "")
-    monkeypatch.setenv("EMBEDDING_PROVIDER", "none")
+    monkeypatch.setenv("EMBEDDING_MODEL", "")
+    monkeypatch.setenv("RERANKER_MODEL", "")
+    # A developer's .env must not make tests read their real library
+    monkeypatch.setenv("PAPERPILE_DIR", "")
+    monkeypatch.setenv("PAPERPILE_BIB", "")
+    monkeypatch.setenv("PAPERPILE_BIB_URL", "")
     monkeypatch.setenv("PAPERPILE_AUTO_SYNC", "false")
     get_settings.cache_clear()
     from app.main import app
 
-    with TestClient(app) as c:
+    # A local host name, as the browser sends it (other hosts are refused)
+    with TestClient(app, base_url="http://localhost:8000") as c:
         yield c
     get_settings.cache_clear()

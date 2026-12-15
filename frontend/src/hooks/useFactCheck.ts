@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ResultCache } from "../lib/resultCache";
-import { segmentDocument } from "../lib/segments";
+import { type DocSegment, type ManualRange, manualSegments, segmentDocument } from "../lib/segments";
 import type { CheckJob, CheckRequest, PlacedResult, VerificationResult } from "../types/factcheck";
 
 export type CheckStatus = "idle" | "checking" | "error";
 
 export interface FactCheckState {
+  /** Results to show: claims the user marked OK are left out */
   results: PlacedResult[];
   /** The exact document text `results` positions refer to. */
   sourceDoc: string;
@@ -16,19 +17,29 @@ export interface FactCheckState {
 const IDLE_DELAY_MS = 2500;
 const SENTENCE_END_DELAY_MS = 600;
 
+/** Key under which a claim marked OK is stored; also sent to the backend as `skip`. */
+export const approvalKey = (text: string) => text.trim();
+
 /**
- * Debounces edits, sends only paragraphs whose hash has no complete result, and streams
- * results over SSE. Starting a new check closes the previous stream; its unfinished
- * paragraphs are re-requested.
+ * Debounces edits, sends only segments (paragraphs and user-selected ranges) whose hash has
+ * no complete result, and streams results over SSE. Starting a new check closes the
+ * previous stream; its unfinished segments are re-requested.
+ *
+ * Approved claim texts are sent as `skip`, so they are not verified again; once their text
+ * changes they no longer match and get checked like any other sentence.
  */
 export function useFactCheck(
   doc: string,
   sentenceEnded: boolean,
+  manual: ManualRange[],
+  approved: ReadonlySet<string>,
 ): FactCheckState & { recheckAll(): void } {
   const cache = useRef(new ResultCache()).current;
   const esRef = useRef<EventSource | null>(null);
   const inflightRef = useRef<string[]>([]);
   const runIdRef = useRef(0);
+  const inputs = useRef({ doc, manual, approved });
+  inputs.current = { doc, manual, approved };
   const [state, setState] = useState<FactCheckState>({
     results: [],
     sourceDoc: "",
@@ -43,15 +54,25 @@ export function useFactCheck(
     inflightRef.current = [];
   }, [cache]);
 
+  const segmentsOf = useCallback(async (): Promise<[string, DocSegment[]]> => {
+    const { doc: text, manual: ranges } = inputs.current;
+    const [paras, spans] = await Promise.all([segmentDocument(text), manualSegments(text, ranges)]);
+    return [text, [...paras, ...spans]];
+  }, []);
+
   const run = useCallback(
-    async (text: string) => {
+    async (before?: (segments: DocSegment[]) => void) => {
       const runId = ++runIdRef.current;
-      const segments = await segmentDocument(text);
+      const [text, segments] = await segmentsOf();
       if (runId !== runIdRef.current) return;
       cancelStream();
+      before?.(segments);
 
-      const publish = (patch: Partial<FactCheckState> = {}) =>
-        setState((s) => ({ ...s, ...patch, results: cache.place(segments), sourceDoc: text }));
+      const publish = (patch: Partial<FactCheckState> = {}) => {
+        const ok = inputs.current.approved;
+        const results = cache.place(segments).filter((r) => !ok.has(approvalKey(r.claim.text)));
+        setState((s) => ({ ...s, ...patch, results, sourceDoc: text }));
+      };
 
       const todo = cache.pending(segments);
       if (todo.length === 0) return publish({ status: "idle", error: null });
@@ -67,7 +88,12 @@ export function useFactCheck(
 
       let job: CheckJob;
       try {
-        const body: CheckRequest = { segments: todo.map(({ hash, text }) => ({ hash, text })) };
+        const body: CheckRequest = {
+          segments: todo.map(({ hash, text, forced, context }) =>
+            forced ? { hash, text, forced, context: context ?? null } : { hash, text },
+          ),
+          skip: [...inputs.current.approved],
+        };
         const res = await fetch("/api/check", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -100,23 +126,37 @@ export function useFactCheck(
         fail(data ? JSON.parse(data).message : "サーバーとの接続が切れました");
       });
     },
-    [cache, cancelStream],
+    [cache, cancelStream, segmentsOf],
   );
 
+  // Typing: debounced
   useEffect(() => {
-    const t = setTimeout(() => run(doc), sentenceEnded ? SENTENCE_END_DELAY_MS : IDLE_DELAY_MS);
+    const t = setTimeout(() => run(), sentenceEnded ? SENTENCE_END_DELAY_MS : IDLE_DELAY_MS);
     return () => clearTimeout(t);
   }, [doc, sentenceEnded, run]);
+
+  // A range added/toggled or an approval changed: act now. Range positions move on every
+  // edit, so key on identity/enabled only; the typing effect covers text changes.
+  const manualKey = manual.map((r) => `${r.id}:${r.enabled}`).join(",");
+  const prevApproved = useRef(approved);
+  useEffect(() => {
+    const revoked = [...prevApproved.current].filter((t) => !approved.has(t));
+    prevApproved.current = approved;
+    void run((segments) => {
+      // Segments checked while a claim was approved have no result for it: check them again
+      if (revoked.length > 0) {
+        cache.forget(segments.filter((s) => revoked.some((t) => s.text.includes(t))).map((s) => s.hash));
+      }
+    });
+  }, [manualKey, approved, run, cache]);
 
   useEffect(() => cancelStream, [cancelStream]);
 
   // Re-check the whole document now, e.g. after evidence sources were added or removed
-  const docRef = useRef(doc);
-  docRef.current = doc;
   const recheckAll = useCallback(() => {
     cancelStream();
     cache.clear();
-    void run(docRef.current);
+    void run();
   }, [cache, cancelStream, run]);
 
   return { ...state, recheckAll };

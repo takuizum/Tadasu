@@ -1,25 +1,51 @@
 import { markdown } from "@codemirror/lang-markdown";
-import { EditorState, StateEffect, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView } from "@codemirror/view";
+import { EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
+import {
+  closeHoverTooltips,
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  hoverTooltip,
+  keymap,
+} from "@codemirror/view";
 import { basicSetup } from "codemirror";
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import { createCitationCompletionSource } from "../lib/citations";
+import { styleOf } from "../lib/confidence";
+import type { ManualRange } from "../lib/segments";
 import type { CitationCandidate, PlacedResult } from "../types/factcheck";
+import { renderClaimTooltip } from "./claimTooltip";
 
 export interface EditorHandle {
   /** Replace [from, to) only if it still contains `expected`. Returns false if stale. */
   replace(from: number, to: number, expected: string, text: string): boolean;
+  /** Register the current selection as a manual check range. Returns false if empty. */
+  addManualFromSelection(): boolean;
+  setManualEnabled(id: string, enabled: boolean): void;
+  removeManual(id: string): void;
+  /** Move the cursor to `pos` and scroll it into view */
+  reveal(pos: number): void;
+  /** Replace the whole document (e.g. a file was opened); clears results and manual ranges */
+  load(doc: string): void;
 }
 
 interface Props {
   initialDoc: string;
+  /** Manual ranges restored with `initialDoc` */
+  initialManual: ManualRange[];
   results: PlacedResult[];
   /** Document text the result positions were computed against */
   sourceDoc: string;
   activeId: string | null;
   citations?: CitationCandidate[];
   onChange(doc: string, sentenceEnded: boolean): void;
-  onCursor(pos: number): void;
+  onCursor(pos: number, hasSelection: boolean): void;
+  /** Manual ranges after they were added, toggled, removed or moved by an edit */
+  onManualChange(ranges: ManualRange[]): void;
+  /** OK pressed on a hover card */
+  onApprove(result: PlacedResult): void;
+  /** ⌘S / Ctrl+S */
+  onSave(): void;
 }
 
 const setDecorations = StateEffect.define<DecorationSet>();
@@ -35,28 +61,132 @@ const decorationField = StateField.define<DecorationSet>({
   provide: (f) => EditorView.decorations.from(f),
 });
 
+// ---- manual check ranges: kept in the editor so they follow edits ----------------------
+
+const addManual = StateEffect.define<ManualRange>();
+const updateManual = StateEffect.define<{ id: string; enabled: boolean | null }>(); // null = remove
+const resetManual = StateEffect.define<ManualRange[]>();
+
+const manualField = StateField.define<ManualRange[]>({
+  create: () => [],
+  update(ranges, tr) {
+    let next = ranges;
+    if (tr.docChanged) {
+      next = ranges
+        .map((r) => ({
+          ...r,
+          from: tr.changes.mapPos(r.from, 1),
+          to: tr.changes.mapPos(r.to, -1),
+        }))
+        .filter((r) => r.to > r.from); // the whole range was deleted
+    }
+    for (const e of tr.effects) {
+      if (e.is(resetManual)) next = e.value;
+      if (e.is(addManual)) next = [...next, e.value].sort((a, b) => a.from - b.from);
+      if (e.is(updateManual)) {
+        const { id, enabled } = e.value;
+        next =
+          enabled === null
+            ? next.filter((r) => r.id !== id)
+            : next.map((r) => (r.id === id ? { ...r, enabled } : r));
+      }
+    }
+    return next;
+  },
+  provide: (f) =>
+    EditorView.decorations.from(f, (ranges) =>
+      Decoration.set(
+        ranges
+          .filter((r) => r.enabled)
+          .map((r) => Decoration.mark({ class: "fc-manual" }).range(r.from, r.to)),
+        true,
+      ),
+    ),
+});
+
+let manualSeq = 0;
+// Unique across reloads, since ranges are restored from the autosave
+const newManualId = () => `m${Date.now().toString(36)}-${++manualSeq}`;
+
 const SENTENCE_END_RE = /[。．！？!?.]\s*$/;
 
 function buildDecorations(results: PlacedResult[], activeId: string | null): DecorationSet {
   const ranges = results
     .filter((r) => r.to > r.from)
-    .map((r) =>
-      Decoration.mark({
-        class: `fc-${r.status}${r.claim.id === activeId ? " fc-active" : ""}`,
-        attributes: { title: r.rationale },
-      }).range(r.from, r.to),
-    );
+    .map((r) => {
+      // Only doubtful claims are colored; the rest stay plain but still answer hover
+      const classes = [styleOf(r.probability).editorClass, r.claim.id === activeId ? "fc-active" : ""];
+      return Decoration.mark({
+        class: classes.filter(Boolean).join(" "),
+        result: r, // read back by the hover tooltip
+      }).range(r.from, r.to);
+    });
   return Decoration.set(ranges, true);
 }
 
+// Hover card: find the highlight under the pointer in the (edit-mapped) decorations, so the
+// card follows the text even before the next check recomputes positions.
+function claimHover(onApprove: (r: PlacedResult) => void) {
+  return hoverTooltip(
+  (view, pos, side) => {
+    let found: { from: number; to: number; result: PlacedResult } | null = null;
+    view.state.field(decorationField).between(pos, pos, (from, to, value) => {
+      if ((from < pos || (from === pos && side > 0)) && (to > pos || (to === pos && side < 0))) {
+        found = { from, to, result: value.spec.result as PlacedResult };
+        return false;
+      }
+    });
+    if (!found) return null;
+    const { from, to, result } = found;
+    return {
+      pos: from,
+      end: to,
+      above: true,
+      create: () => ({
+        dom: renderClaimTooltip(result, () => {
+          onApprove(result);
+          view.dispatch({ effects: closeHoverTooltips });
+        }),
+      }),
+    };
+  },
+  { hoverTime: 250 },
+  );
+}
+
+function addSelection(view: EditorView): boolean {
+  const { from, to } = view.state.selection.main;
+  const text = view.state.sliceDoc(from, to);
+  if (!text.trim()) return false;
+  // Trim whitespace so the range covers just the text
+  const start = from + (text.length - text.trimStart().length);
+  const end = to - (text.length - text.trimEnd().length);
+  view.dispatch({
+    effects: addManual.of({ id: newManualId(), from: start, to: end, enabled: true }),
+  });
+  return true;
+}
+
 export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
-  { initialDoc, results, sourceDoc, activeId, citations = [], onChange, onCursor },
+  {
+    initialDoc,
+    initialManual,
+    results,
+    sourceDoc,
+    activeId,
+    citations = [],
+    onChange,
+    onCursor,
+    onManualChange,
+    onApprove,
+    onSave,
+  },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacks = useRef({ onChange, onCursor });
-  callbacks.current = { onChange, onCursor };
+  const callbacks = useRef({ onChange, onCursor, onManualChange, onApprove, onSave });
+  callbacks.current = { onChange, onCursor, onManualChange, onApprove, onSave };
   const citationsRef = useRef<CitationCandidate[]>(citations);
   citationsRef.current = citations;
 
@@ -72,6 +202,24 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
           EditorState.languageData.of(() => [{ autocomplete: citationAutocomplete }]),
           EditorView.lineWrapping,
           decorationField,
+          manualField,
+          claimHover((r) => callbacks.current.onApprove(r)),
+          // Above basicSetup's keymaps so the browser's own ⌘S never fires
+          Prec.high(
+          keymap.of([
+            {
+              key: "Mod-Shift-Enter",
+              run: (v) => addSelection(v),
+            },
+            {
+              key: "Mod-s",
+              preventDefault: true,
+              run: () => {
+                callbacks.current.onSave();
+                return true;
+              },
+            },
+          ])),
           EditorView.updateListener.of((u) => {
             if (u.docChanged) {
               let inserted = "";
@@ -79,15 +227,19 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
               callbacks.current.onChange(u.state.doc.toString(), SENTENCE_END_RE.test(inserted));
             }
             if (u.selectionSet || u.docChanged) {
-              callbacks.current.onCursor(u.state.selection.main.head);
+              const sel = u.state.selection.main;
+              callbacks.current.onCursor(sel.head, !sel.empty);
             }
+            const ranges = u.state.field(manualField);
+            if (ranges !== u.startState.field(manualField)) callbacks.current.onManualChange(ranges);
           }),
         ],
       }),
     });
     viewRef.current = view;
+    if (initialManual.length > 0) view.dispatch({ effects: resetManual.of(initialManual) });
     return () => view.destroy();
-    // initialDoc is only the starting content; the editor owns the document afterwards
+    // initialDoc/initialManual are only the starting content; the editor owns them afterwards
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -100,6 +252,31 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
   }, [results, sourceDoc, activeId]);
 
   useImperativeHandle(ref, () => ({
+    addManualFromSelection: () => (viewRef.current ? addSelection(viewRef.current) : false),
+    setManualEnabled(id, enabled) {
+      viewRef.current?.dispatch({ effects: updateManual.of({ id, enabled }) });
+    },
+    removeManual(id) {
+      viewRef.current?.dispatch({ effects: updateManual.of({ id, enabled: null }) });
+    },
+    load(doc) {
+      const view = viewRef.current;
+      if (!view) return;
+      view.dispatch({
+        changes: { from: 0, to: view.state.doc.length, insert: doc },
+        selection: { anchor: 0 },
+        effects: [resetManual.of([]), setDecorations.of(Decoration.none)],
+        scrollIntoView: true,
+      });
+      view.focus();
+    },
+    reveal(pos) {
+      const view = viewRef.current;
+      if (!view) return;
+      const at = Math.min(pos, view.state.doc.length);
+      view.dispatch({ selection: { anchor: at }, effects: EditorView.scrollIntoView(at, { y: "center" }) });
+      view.focus();
+    },
     replace(from, to, expected, text) {
       const view = viewRef.current;
       if (!view || to > view.state.doc.length) return false;

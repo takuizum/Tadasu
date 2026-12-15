@@ -1,11 +1,27 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorPane, type EditorHandle } from "./components/EditorPane";
 import { InspectorPane } from "./components/InspectorPane";
+import { ReviewPanel } from "./components/ReviewPanel";
 import { SourcesPanel } from "./components/SourcesPanel";
 import { type Scope, StatusBar } from "./components/StatusBar";
-import { useFactCheck } from "./hooks/useFactCheck";
+import { approvalKey, useFactCheck } from "./hooks/useFactCheck";
 import { listCitations } from "./lib/api";
+import { isFlagged } from "./lib/confidence";
+import { loadDocument, saveDocument } from "./lib/documentStore";
+import { type FileHandle, openTextFile, saveTextFile } from "./lib/fileAccess";
+import type { ManualRange } from "./lib/segments";
 import type { CitationCandidate, PlacedResult } from "./types/factcheck";
+
+const APPROVED_STORAGE_KEY = "tadasu.approved";
+
+function loadApproved(): Set<string> {
+  try {
+    const raw = localStorage.getItem(APPROVED_STORAGE_KEY);
+    return new Set(raw ? (JSON.parse(raw) as string[]) : []);
+  } catch {
+    return new Set();
+  }
+}
 
 const INITIAL_DOC = `# Tadasu
 
@@ -14,16 +30,111 @@ const INITIAL_DOC = `# Tadasu
 深層学習は2012年の ImageNet コンペティションを契機に大きく進展した [@krizhevsky2012]。
 `;
 
+const AUTOSAVE_DELAY_MS = 500;
+
 export default function App() {
   const editorRef = useRef<EditorHandle>(null);
-  const [doc, setDoc] = useState(INITIAL_DOC);
+  // Restored once: the editor owns the text afterwards
+  const [restored] = useState(() => loadDocument(INITIAL_DOC));
+  const [doc, setDoc] = useState(restored.doc);
+  // The file the text belongs to. The handle (write access) is not kept across reloads, so
+  // after a reload ⌘S asks where to save, suggesting the same name.
+  const [file, setFile] = useState<{ name: string | null; handle: FileHandle | null }>({
+    name: restored.fileName,
+    handle: null,
+  });
+  const [savedDoc, setSavedDoc] = useState<string | null>(restored.savedDoc);
   const [sentenceEnded, setSentenceEnded] = useState(false);
   const [cursor, setCursor] = useState(0);
+  const [hasSelection, setHasSelection] = useState(false);
   const [scope, setScope] = useState<Scope>("all");
+  const [showAll, setShowAll] = useState(false);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [tab, setTab] = useState<"results" | "sources">("results");
   const [citations, setCitations] = useState<CitationCandidate[]>([]);
-  const { results, sourceDoc, status, error, recheckAll } = useFactCheck(doc, sentenceEnded);
+  const [tab, setTab] = useState<"results" | "review" | "sources">("results");
+  const [manual, setManual] = useState<ManualRange[]>(restored.manual);
+  // Claim texts the user marked OK; kept across reloads
+  const [approved, setApproved] = useState<ReadonlySet<string>>(loadApproved);
+  const { results, sourceDoc, status, error, recheckAll } = useFactCheck(
+    doc,
+    sentenceEnded,
+    manual,
+    approved,
+  );
+
+  useEffect(() => {
+    localStorage.setItem(APPROVED_STORAGE_KEY, JSON.stringify([...approved]));
+  }, [approved]);
+
+  // Autosave to the browser so a reload never loses text
+  useEffect(() => {
+    const t = setTimeout(
+      () => saveDocument({ doc, manual, fileName: file.name, savedDoc }),
+      AUTOSAVE_DELAY_MS,
+    );
+    return () => clearTimeout(t);
+  }, [doc, manual, file.name, savedDoc]);
+
+  const dirty = file.name !== null && doc !== savedDoc;
+  const docRef = useRef(doc);
+  docRef.current = doc;
+  const fileRef = useRef(file);
+  fileRef.current = file;
+
+  const confirmDiscard = () =>
+    !(file.name !== null && docRef.current !== savedDoc) ||
+    window.confirm("保存していない変更があります。破棄しますか？");
+
+  const openFile = async () => {
+    if (!confirmDiscard()) return;
+    try {
+      const opened = await openTextFile();
+      if (!opened) return;
+      editorRef.current?.load(opened.text);
+      setFile({ name: opened.name, handle: opened.handle });
+      setSavedDoc(opened.text);
+    } catch (e) {
+      alert(`ファイルを開けませんでした: ${(e as Error).message}`);
+    }
+  };
+
+  const newDocument = () => {
+    if (!confirmDiscard()) return;
+    editorRef.current?.load("");
+    setFile({ name: null, handle: null });
+    setSavedDoc(null);
+  };
+
+  const save = useCallback(async (saveAs = false) => {
+    const text = docRef.current;
+    try {
+      const saved = await saveTextFile(text, fileRef.current, saveAs);
+      if (!saved) return;
+      setFile(saved);
+      setSavedDoc(text);
+    } catch (e) {
+      alert(`保存できませんでした: ${(e as Error).message}`);
+    }
+  }, []);
+  const onSave = useCallback(() => void save(), [save]);
+
+  const onCursor = useCallback((pos: number, selecting: boolean) => {
+    setCursor(pos);
+    setHasSelection(selecting);
+  }, []);
+  const approve = useCallback((r: PlacedResult) => {
+    setApproved((prev) => new Set(prev).add(approvalKey(r.claim.text)));
+  }, []);
+  const revoke = useCallback((text: string) => {
+    setApproved((prev) => {
+      const next = new Set(prev);
+      next.delete(text);
+      return next;
+    });
+  }, []);
+  const addSelection = () => {
+    if (editorRef.current?.addManualFromSelection()) setTab("results");
+  };
 
   const reloadCitations = useCallback(async () => {
     try {
@@ -49,9 +160,10 @@ export default function App() {
 
   const visible = useMemo(() => {
     // Results are only positionally accurate for sourceDoc; cursor filtering is best effort
-    if (scope === "all") return results;
-    return results.filter((r) => r.from <= cursor && cursor <= r.to);
-  }, [results, scope, cursor]);
+    const listed = showAll ? results : results.filter((r) => r.manual || isFlagged(r.probability));
+    if (scope === "all") return listed;
+    return listed.filter((r) => r.from <= cursor && cursor <= r.to);
+  }, [results, scope, cursor, showAll]);
 
   const onApply = (r: PlacedResult) => {
     if (!r.suggestion) return;
@@ -62,23 +174,66 @@ export default function App() {
   return (
     <div className="flex h-full flex-col">
       <main className="grid min-h-0 flex-1 grid-cols-[3fr_2fr]">
-        <section className="min-h-0 border-r border-slate-200">
+        <section className="flex min-h-0 flex-col border-r border-slate-200">
+          <div className="flex items-center gap-1 border-b border-slate-200 bg-white px-3 py-1 text-xs">
+            {(
+              [
+                ["新規", newDocument],
+                ["開く", openFile],
+                ["保存（⌘S）", () => save()],
+                ["名前を付けて保存", () => save(true)],
+              ] as const
+            ).map(([label, action]) => (
+              <button
+                key={label}
+                type="button"
+                onClick={action}
+                className="rounded px-2 py-1 text-slate-700 hover:bg-slate-100"
+              >
+                {label}
+              </button>
+            ))}
+            <span className="ml-2 truncate text-slate-500" title={file.name ?? undefined}>
+              {file.name ?? "（未保存の文書・ブラウザに自動保存）"}
+              {dirty && <span className="ml-1 text-amber-600">● 未保存の変更</span>}
+            </span>
+          </div>
+          <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1 text-xs">
+            <button
+              type="button"
+              disabled={!hasSelection}
+              onClick={addSelection}
+              className="rounded bg-indigo-600 px-2 py-1 text-white hover:bg-indigo-700 disabled:opacity-40"
+            >
+              選択範囲を検証（⌘⇧Enter）
+            </button>
+            <span className="text-slate-500">
+              色が付くのは「不確か」「疑わしい」文だけです。どの文もマウスを乗せると詳細が出ます。
+            </span>
+          </div>
+          <div className="min-h-0 flex-1">
           <EditorPane
             ref={editorRef}
-            initialDoc={INITIAL_DOC}
+            initialDoc={restored.doc}
+            initialManual={restored.manual}
             results={results}
             sourceDoc={sourceDoc}
             activeId={activeId}
             citations={citations}
             onChange={onChange}
-            onCursor={setCursor}
+            onCursor={onCursor}
+            onManualChange={setManual}
+            onApprove={approve}
+            onSave={onSave}
           />
+          </div>
         </section>
         <aside className="flex min-h-0 flex-col bg-slate-50">
           <nav className="flex border-b border-slate-200 text-sm">
             {(
               [
                 ["results", "検証結果"],
+                ["review", `手動・確認済み (${manual.length}/${approved.size})`],
                 ["sources", "資料"],
               ] as const
             ).map(([key, label]) => (
@@ -101,8 +256,23 @@ export default function App() {
               <InspectorPane
                 results={visible}
                 activeId={activeId}
+                showAll={showAll}
+                onShowAllChange={setShowAll}
                 onSelect={(r) => setActiveId(r.claim.id)}
                 onApply={onApply}
+                onApprove={approve}
+              />
+            ) : tab === "review" ? (
+              <ReviewPanel
+                doc={doc}
+                manual={manual}
+                approved={[...approved]}
+                canAdd={hasSelection}
+                onAdd={addSelection}
+                onToggle={(id, enabled) => editorRef.current?.setManualEnabled(id, enabled)}
+                onRemove={(id) => editorRef.current?.removeManual(id)}
+                onReveal={(pos) => editorRef.current?.reveal(pos)}
+                onRevoke={revoke}
               />
             ) : (
               <SourcesPanel onChanged={onSourcesChanged} />
@@ -113,8 +283,8 @@ export default function App() {
       <StatusBar
         status={status}
         error={error}
-        total={results.length}
-        flagged={results.filter((r) => r.rewrite_priority >= 2).length}
+        probabilities={results.map((r) => r.probability)}
+        approved={approved.size}
         scope={scope}
         onScopeChange={setScope}
       />

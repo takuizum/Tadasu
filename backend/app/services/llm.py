@@ -31,7 +31,7 @@ class StructuredLLM(Protocol):
 
 
 class AnthropicLLM:
-    def __init__(self, model: str, client: AsyncAnthropic, max_tokens: int = 1024) -> None:
+    def __init__(self, model: str, client: AsyncAnthropic, max_tokens: int = 2048) -> None:
         self.model = model
         self.client = client
         self.max_tokens = max_tokens

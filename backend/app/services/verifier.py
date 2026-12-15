@@ -11,8 +11,9 @@ two-stage cascade:
      or priority >= 2) are sent to the strict model for high-precision rewrite generation,
      yielding Stage 1 immediately and Stage 2 once ready over SSE.
 
-Successful verdicts are cached in SQLite by (prompt_version, model, claim, evidence) so editing a
-single sentence in a multi-sentence paragraph skips LLM calls for all unchanged sentences.
+Successful verdicts are cached in SQLite, keyed by everything the LLM was given (see
+`build_cache_key`). The context sent with a claim is only the text before it in its paragraph, so
+editing a sentence re-checks that sentence and the ones after it, not the ones before.
 """
 
 from __future__ import annotations
@@ -34,8 +35,6 @@ from app.services.llm import StructuredLLM, make_llm
 
 log = logging.getLogger(__name__)
 
-PROMPT_VERSION = "v2"
-
 
 class VerdictOutput(BaseModel):
     """Structured output the strict LLM must return. Keep flat (see services/llm.py).
@@ -45,8 +44,12 @@ class VerdictOutput(BaseModel):
     """
 
     status: Literal["supported", "partially_supported", "contradicted", "unverified"]
-    rewrite_priority: int = Field(ge=0, le=3)
     rationale: str
+    # After the rationale on purpose: the model reasons first, then commits to a number
+    probability: float = Field(
+        ge=0, le=1, description="Probability (0-1) that the claim is true, given the evidence"
+    )
+    rewrite_priority: int = Field(ge=0, le=3)
     supporting_evidence: list[int] = Field(
         description="1-based numbers of the evidence items relied on"
     )
@@ -63,6 +66,14 @@ SYSTEM_PROMPT = """\
 - partially_supported: 一部のみ支持される、または数値・範囲・条件・因果の強さが根拠とずれている
 - contradicted: 根拠が主張と矛盾している
 - unverified: 根拠が主張と無関係、または根拠から判断できない
+
+主張が正しい確率（probability、0〜1）: 根拠から見て主張が正しいと思われる確率。目安:
+- 0.9 以上: 根拠が主張とほぼ同じ内容をはっきり述べている
+- 0.7〜0.9: 根拠から強く支持されるが、表現・条件・範囲に小さな差がある
+- 0.4〜0.6: 一部だけ支持される、または根拠が間接的
+- 0.1〜0.4: 根拠と食い違う点がある
+- 0.1 未満: 根拠と明確に矛盾する
+unverified の場合は 0.5 とする。
 
 書き直し推奨度（rewrite_priority）:
 - 0: 修正不要
@@ -91,8 +102,9 @@ SYSTEM_PROMPT = """\
 根拠 [1] (ローカル論文 @Vaswani2017-ab): We propose a new simple network architecture, the Transformer, based solely on attention mechanisms, dispensing with recurrence and convolutions entirely.
 出力:
 - status: "supported"
-- rewrite_priority: 0
 - rationale: "根拠[1]にて、Transformerは再帰と畳み込みを完全に排し注意機構のみに基づくアーキテクチャとして提案されている。"
+- probability: 0.97
+- rewrite_priority: 0
 - supporting_evidence: [1]
 - suggestion: null
 
@@ -101,8 +113,9 @@ SYSTEM_PROMPT = """\
 根拠 [1] (ローカル論文 @Vaswani2017-ab): On the WMT 2014 English-to-German translation task, the big Transformer model achieves 28.4 BLEU. On the WMT 2014 English-to-French translation task, our model establishes a new single-model state-of-the-art BLEU score of 41.8.
 出力:
 - status: "contradicted"
-- rewrite_priority: 3
 - rationale: "根拠[1]によれば、41.8 BLEUは英仏翻訳タスクのスコアであり、英独翻訳タスクのスコアは28.4 BLEUである。"
+- probability: 0.05
+- rewrite_priority: 3
 - supporting_evidence: [1]
 - suggestion: "TransformerはWMT 2014英独翻訳タスクで28.4 BLEU（英仏翻訳タスクで41.8 BLEU）を達成した [@Vaswani2017-ab]。"
 
@@ -111,8 +124,9 @@ SYSTEM_PROMPT = """\
 根拠 [1] (ローカル論文): Batch normalization reduces internal covariate shift in deep networks.
 出力:
 - status: "unverified"
-- rewrite_priority: 1
 - rationale: "提示された根拠[1]はバッチ正規化に関する記述であり、学習率スケジュールの裏付けが含まれていない。"
+- probability: 0.5
+- rewrite_priority: 1
 - supporting_evidence: []
 - suggestion: null
 """
@@ -121,7 +135,7 @@ SYSTEM_PROMPT = """\
 def build_prompt(claim: Claim, evidence: list[Evidence], context: str | None) -> str:
     parts = []
     if context and context.strip() != claim.text.strip():
-        parts.append(f"## 前後の文脈（参考）\n{context.strip()}")
+        parts.append(f"## 直前の文脈（参考）\n{context.strip()}")
     parts.append(f"## 検証する主張\n{claim.text}")
     if claim.citation_keys:
         parts.append("## 主張が引用している文献キー\n" + ", ".join(claim.citation_keys))
@@ -167,15 +181,21 @@ def _model_tag(provider: str, model: str | None, llm: StructuredLLM | None) -> s
     return f"custom:{getattr(llm, 'model', type(llm).__name__)}"
 
 
-def build_cache_key(model_tag: str, claim: Claim, evidence: list[Evidence]) -> str:
-    payload = {
-        "v": PROMPT_VERSION,
-        "m": model_tag,
-        "c": claim.text.strip(),
-        "k": claim.citation_keys,
-        "e": [(ev.source, ev.citation_key or "", ev.title, ev.snippet) for ev in evidence],
-    }
-    raw = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+def preceding_context(claim: Claim, paragraph: str | None) -> str | None:
+    """Text before the claim in its paragraph: what words like "this method" refer to."""
+    if not paragraph:
+        return None
+    start = claim.start
+    if paragraph[start : start + len(claim.text)] != claim.text:  # manual span: offset differs
+        start = paragraph.find(claim.text)
+    return paragraph[:start].strip() or None if start >= 0 else paragraph
+
+
+def build_cache_key(model_tag: str, prompt: str) -> str:
+    """Hash of the full LLM input, so a verdict is reused only for an identical question."""
+    raw = json.dumps(
+        [model_tag, SYSTEM_PROMPT, VerdictOutput.model_json_schema(), prompt], ensure_ascii=False
+    )
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
@@ -183,6 +203,25 @@ def _needs_strict_escalation(verdict: VerdictOutput) -> bool:
     return (
         verdict.status in ("contradicted", "partially_supported") or verdict.rewrite_priority >= 2
     )
+
+
+# probability must agree with status; the LLM's number is clamped into these ranges.
+# Thresholds match the 4 display levels (frontend lib/confidence.ts: 0.8 / 0.6 / 0.4).
+PROBABILITY_RANGE: dict[str, tuple[float, float]] = {
+    "supported": (0.6, 0.99),
+    # Capped below level 2 ("おおむね確か"): a claim with a wrong part (e.g. a wrong number in
+    # an otherwise correct sentence) must not be highlighted as nearly correct.
+    "partially_supported": (0.3, 0.59),
+    "contradicted": (0.01, 0.4),
+}
+
+
+def consistent_probability(status: str, probability: float) -> float | None:
+    """None for unverified: "no idea" must not be shown as a 50% estimate."""
+    if status not in PROBABILITY_RANGE:
+        return None
+    lo, hi = PROBABILITY_RANGE[status]
+    return round(min(max(probability, lo), hi), 2)
 
 
 class Verifier:
@@ -226,18 +265,14 @@ class Verifier:
         self,
         llm: StructuredLLM,
         model_tag: str,
-        claim: Claim,
-        evidence: list[Evidence],
-        context: str | None,
+        prompt: str,
     ) -> VerdictOutput:
-        cache_key = build_cache_key(model_tag, claim, evidence) if self.store else None
+        cache_key = build_cache_key(model_tag, prompt) if self.store else None
         if self.store and cache_key:
             cached = self.store.get_cached_verdict(cache_key)
             if cached is not None:
                 return VerdictOutput.model_validate_json(cached)
-        verdict = await llm.generate(
-            SYSTEM_PROMPT, build_prompt(claim, evidence, context), VerdictOutput
-        )
+        verdict = await llm.generate(SYSTEM_PROMPT, prompt, VerdictOutput)
         if self.store and cache_key:
             self.store.set_cached_verdict(cache_key, verdict.model_dump_json())
         return verdict
@@ -259,11 +294,13 @@ class Verifier:
             )
             return
 
+        prompt = build_prompt(claim, evidence, preceding_context(claim, context))
+
         # Two-stage cascade when both light_llm and strict llm are configured
         if self.light_llm is not None and self.llm is not None:
             # Fast path: if strict verdict is already cached, return it immediately (0 LLM calls)
             if self.store:
-                strict_key = build_cache_key(self.strict_tag, claim, evidence)
+                strict_key = build_cache_key(self.strict_tag, prompt)
                 cached_strict = self.store.get_cached_verdict(strict_key)
                 if cached_strict is not None:
                     yield self._to_result(
@@ -272,9 +309,7 @@ class Verifier:
                     return
 
             try:
-                light_verdict = await self._call_or_cached(
-                    self.light_llm, self.light_tag, claim, evidence, context
-                )
+                light_verdict = await self._call_or_cached(self.light_llm, self.light_tag, prompt)
             except Exception as e:
                 log.warning("Light LLM failed for %s, falling back to strict: %s", claim.id, e)
                 light_verdict = None
@@ -286,9 +321,7 @@ class Verifier:
                     return
                 # Escalate flagged claim to strict LLM for precision rewrite
                 try:
-                    strict_verdict = await self._call_or_cached(
-                        self.llm, self.strict_tag, claim, evidence, context
-                    )
+                    strict_verdict = await self._call_or_cached(self.llm, self.strict_tag, prompt)
                 except Exception as e:
                     log.warning("Strict LLM escalation failed for %s: %s", claim.id, e)
                     return
@@ -300,7 +333,7 @@ class Verifier:
         active_tag = self.strict_tag if self.llm is not None else self.light_tag
         assert active_llm is not None
         try:
-            verdict = await self._call_or_cached(active_llm, active_tag, claim, evidence, context)
+            verdict = await self._call_or_cached(active_llm, active_tag, prompt)
         except Exception as e:
             log.warning("LLM verification failed for %s: %s", claim.id, e)
             yield self._unverified(claim, evidence, f"LLM照合に失敗しました: {e}", 0)
@@ -347,6 +380,7 @@ class Verifier:
             status=VerificationStatus(verdict.status),
             rewrite_priority=verdict.rewrite_priority,
             rationale=verdict.rationale.strip(),
+            probability=consistent_probability(verdict.status, verdict.probability),
             evidence=ordered,
             suggestion=suggestion,
         )

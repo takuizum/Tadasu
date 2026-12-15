@@ -74,6 +74,8 @@ def split_sentences(text: str) -> list[tuple[int, int]]:
 
 
 def extract_claims(segment: Segment) -> list[Claim]:
+    if segment.forced:
+        return _forced_claim(segment)
     claims: list[Claim] = []
     for start, end in split_sentences(segment.text):
         sentence = segment.text[start:end]
@@ -90,3 +92,23 @@ def extract_claims(segment: Segment) -> list[Claim]:
             )
         )
     return claims
+
+
+def _forced_claim(segment: Segment) -> list[Claim]:
+    """A user-selected span is one claim, trimmed of surrounding whitespace."""
+    text = segment.text
+    start = len(text) - len(text.lstrip())
+    end = len(text.rstrip())
+    if start >= end:
+        return []
+    sentence = text[start:end]
+    return [
+        Claim(
+            id=f"{segment.hash}:{start}",
+            segment_hash=segment.hash,
+            start=start,
+            end=end,
+            text=sentence,
+            citation_keys=extract_citation_keys(sentence),
+        )
+    ]

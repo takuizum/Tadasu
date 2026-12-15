@@ -23,7 +23,7 @@ from app.config import Settings
 from app.db.sqlite_store import SqliteStore
 from app.schemas import CitationCandidate, PaperpileStatus, PaperpileSyncStats
 from app.services.bibtex import BibEntry, load_bibtex, parse_bibtex
-from app.services.embedder import Embedder
+from app.services.embeddings import VectorIndex, backfill_in_background
 from app.services.indexer import IndexStats, index_directory
 from app.services.paper_matcher import PaperLibrary
 
@@ -64,6 +64,21 @@ def _build_status(request: Request) -> PaperpileStatus:
 
 
 async def _load_bib_entries(settings: Settings, client: httpx.AsyncClient) -> list[BibEntry] | None:
+    """Entries of the configured BibTeX, or None if none is configured.
+
+    Nothing parsed means a broken source (a login page, an expired URL), not an empty library.
+    """
+    entries = await _read_bib(settings, client)
+    if entries == []:
+        raise HTTPException(
+            status_code=502,
+            detail="BibTeXから文献を1件も読み取れませんでした。既存の登録は変更していません。"
+            "URLの有効期限やファイルの内容を確認してください。",
+        )
+    return entries
+
+
+async def _read_bib(settings: Settings, client: httpx.AsyncClient) -> list[BibEntry] | None:
     if settings.paperpile_bib:
         if not settings.paperpile_bib.is_file():
             raise HTTPException(
@@ -117,15 +132,13 @@ async def run_paperpile_sync(app_state: Any) -> IndexStats:
     """Execute one serialized Paperpile sync pass against `app.state`."""
     settings: Settings = app_state.settings
     store: SqliteStore = app_state.store
-    embedder: Embedder | None = getattr(app_state, "embedder", None)
+    vectors: VectorIndex | None = app_state.vectors
     lock: asyncio.Lock = app_state.paperpile_sync_lock
 
     async with lock:
         entries = await _load_bib_entries(settings, app_state.http)
         library = PaperLibrary(entries) if entries is not None else None
-        stats = await asyncio.to_thread(
-            index_directory, store, settings.paperpile_dir, library, embedder
-        )
+        stats = await asyncio.to_thread(index_directory, store, settings.paperpile_dir, library)
         app_state.paperpile_last_synced_at = time.time()
         app_state.paperpile_last_sync = PaperpileSyncStats(
             indexed=stats.indexed,
@@ -133,11 +146,15 @@ async def run_paperpile_sync(app_state: Any) -> IndexStats:
             relinked=stats.relinked,
             bib_indexed=stats.bib_indexed,
             removed=stats.removed,
-            embedded=stats.embedded,
             failed=stats.failed,
             unmatched=stats.unmatched,
         )
-        return stats
+    if vectors is not None:
+        # A whole library takes minutes to embed; full-text search already finds the papers
+        task = asyncio.create_task(backfill_in_background(vectors))
+        app_state.background.add(task)
+        task.add_done_callback(app_state.background.discard)
+    return stats
 
 
 def _is_relevant_fs_change(changed_path: str, bib_path: Path | None) -> bool:

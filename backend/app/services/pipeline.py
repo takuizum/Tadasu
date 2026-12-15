@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 
 from app.schemas import Claim, Segment, VerificationResult
 from app.services.claim_extractor import extract_claims
@@ -17,11 +17,17 @@ class Pipeline:
         self.verifier = verifier
         self.max_concurrency = max_concurrency
 
-    async def run(self, segments: list[Segment]) -> AsyncIterator[VerificationResult]:
-        claims = [c for seg in segments for c in extract_claims(seg)]
+    async def run(
+        self, segments: list[Segment], skip: Collection[str] = ()
+    ) -> AsyncIterator[VerificationResult]:
+        approved = {t.strip() for t in skip}
+        claims = [
+            c for seg in segments for c in extract_claims(seg) if c.text.strip() not in approved
+        ]
         if not claims:
             return
-        context = {seg.hash: seg.text for seg in segments}  # paragraph given to the verifier
+        # Paragraph given to the verifier (for a forced span, the paragraph around it)
+        context = {seg.hash: seg.context or seg.text for seg in segments}
         sem = asyncio.Semaphore(self.max_concurrency)
         queue: asyncio.Queue[VerificationResult | BaseException | None] = asyncio.Queue()
 

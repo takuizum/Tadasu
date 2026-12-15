@@ -6,25 +6,26 @@ body,
   height: 100%;
 }
 
-/* Editor decorations, one class per VerificationStatus */
-.fc-supported {
-  text-decoration: underline 2px rgb(34 197 94 / 0.7);
-  text-underline-offset: 3px;
+/* Editor highlights: 4 confidence levels (lib/confidence.ts) + not judged */
+.fc-level-3 {
+  background-color: rgb(254 243 199 / 0.9); /* amber-100 */
 }
-.fc-partially_supported {
-  text-decoration: underline wavy rgb(234 179 8);
-  text-underline-offset: 3px;
-}
-.fc-contradicted {
+.fc-level-4 {
+  background-color: rgb(254 226 226); /* red-100 */
   text-decoration: underline wavy rgb(239 68 68);
   text-underline-offset: 3px;
-  background-color: rgb(254 226 226 / 0.6);
 }
-.fc-unverified {
-  text-decoration: underline dotted rgb(148 163 184);
-  text-underline-offset: 3px;
+/* Range the user selected for checking (EditorPane manualField) */
+.fc-manual {
+  border-bottom: 2px dashed rgb(99 102 241 / 0.7); /* indigo-500 */
 }
 .fc-active {
   outline: 1px solid rgb(59 130 246 / 0.6);
   border-radius: 2px;
+}
+
+/* Hover card (components/claimTooltip.ts) */
+.cm-tooltip.cm-tooltip-hover {
+  border: none;
+  background: transparent;
 }

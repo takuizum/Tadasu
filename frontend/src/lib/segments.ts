@@ -5,6 +5,40 @@ export interface DocSegment {
   text: string;
   /** Absolute offset of `text` in the document */
   from: number;
+  /** A span the user selected for checking (see Segment.forced) */
+  forced?: boolean;
+  context?: string;
+}
+
+/** A user-selected range to check regardless of the automatic filter. */
+export interface ManualRange {
+  id: string;
+  from: number;
+  to: number;
+  /** Unchecked ranges stay in the list but are not checked or shown */
+  enabled: boolean;
+}
+
+/**
+ * Turn manual ranges into segments. The hash is prefixed so a span never shares a cache
+ * entry with a paragraph of the same text; editing the span changes the hash (= re-check).
+ */
+export async function manualSegments(doc: string, ranges: ManualRange[]): Promise<DocSegment[]> {
+  const paras = splitParagraphs(doc);
+  const live = ranges.filter((r) => r.enabled && r.to > r.from && r.to <= doc.length);
+  return Promise.all(
+    live.map(async (r) => {
+      const text = doc.slice(r.from, r.to);
+      const para = paras.find((p) => p.from <= r.from && r.to <= p.from + p.text.length);
+      return {
+        hash: await sha256Hex(`manual\u0000${text}`),
+        text,
+        from: r.from,
+        forced: true,
+        context: para?.text,
+      };
+    }),
+  );
 }
 
 export function splitParagraphs(doc: string): { text: string; from: number }[] {

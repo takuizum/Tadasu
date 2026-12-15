@@ -40,6 +40,7 @@ def test_maps_verdict_and_orders_supporting_evidence_first():
             "status": "contradicted",
             "rewrite_priority": 3,
             "rationale": " 沸点は100度 [2] ",
+            "probability": 0.95,
             "supporting_evidence": [2, 2, 9],
             "suggestion": "水は1気圧で100度で沸騰する [@a2020]。",
         }
@@ -55,6 +56,7 @@ def test_drops_suggestion_when_no_rewrite_needed_or_unchanged():
     base = {
         "status": "supported",
         "rationale": "ok",
+        "probability": 0.9,
         "suggestion": "別の文",
         "supporting_evidence": [],
     }
@@ -92,7 +94,7 @@ def test_verdict_schema_is_flat():
 
 
 def test_drops_arrow_style_or_unchanged_suggestion():
-    base = {"status": "contradicted", "rewrite_priority": 3, "rationale": "x"}
+    base = {"status": "contradicted", "rewrite_priority": 3, "rationale": "x", "probability": 0.1}
     base["supporting_evidence"] = [2]
     good = "水は100度で沸騰する [@a2020]。"
     assert run(Verifier(Settings(), FakeLLM({**base, "suggestion": good}))).suggestion == good
@@ -112,34 +114,37 @@ def test_clean_suggestion_strips_only_invented_citations():
     assert clean_suggestion("  ", CLAIM) is None
 
 
-def test_sqlite_verification_cache_skips_unchanged_claims_across_paragraph_edits():
-    store = SqliteStore(":memory:", embedding_dim=4)
+def test_verdict_cache_is_reused_only_for_the_same_question():
     llm = FakeLLM(
         {
             "status": "supported",
             "rewrite_priority": 0,
             "rationale": "根拠と一致 [2]",
+            "probability": 0.9,
             "supporting_evidence": [2],
             "suggestion": None,
         }
     )
-    llm.model = "strict-v1"
-    verifier = Verifier(Settings(), llm, store=store)
+    verifier = Verifier(Settings(), llm, store=SqliteStore(":memory:"))
 
-    r1 = run(verifier, context="段落の旧テキスト。" + CLAIM.text)
-    # Editing another sentence in the paragraph changes `context`, but NOT claim or evidence
-    r2 = run(verifier, context="段落の別文を編集した後。" + CLAIM.text)
-    assert r1.status == "supported" and r2.status == "supported"
-    assert len(llm.calls) == 1
+    def calls(**kw):
+        run(verifier, **kw)
+        return len(llm.calls)
 
-    # Changing evidence invalidates the cache key
-    new_ev = [Evidence(source="web", title="New", snippet="新しい根拠テキスト")]
-    run(verifier, evidence=new_ev)
-    assert len(llm.calls) == 2
+    assert calls(context=CLAIM.text + "続きの文。") == 1
+    # Editing what comes after the claim (the usual case while writing) costs nothing
+    assert calls(context=CLAIM.text + "書き直した続きの文。") == 1
+    # Text before it can change what the claim means ("this method"), so it is judged again
+    assert calls(context="BERTを提案する。" + CLAIM.text) == 2
+    assert calls(context="ResNetを提案する。" + CLAIM.text) == 3
+    assert "ResNet" in llm.calls[-1]
+    assert calls(context="BERTを提案する。" + CLAIM.text) == 3
+    # Different evidence is a different question
+    assert calls(evidence=[Evidence(source="web", title="New", snippet="新しい根拠")]) == 4
 
 
 def test_two_stage_cascade_skips_strict_on_supported_and_escalates_flagged():
-    store = SqliteStore(":memory:", embedding_dim=4)
+    store = SqliteStore(":memory:")
 
     async def collect(verifier):
         items = []
@@ -153,6 +158,7 @@ def test_two_stage_cascade_skips_strict_on_supported_and_escalates_flagged():
             "status": "supported",
             "rewrite_priority": 0,
             "rationale": "一致 [2]",
+            "probability": 0.5,
             "supporting_evidence": [2],
             "suggestion": None,
         }
@@ -170,6 +176,7 @@ def test_two_stage_cascade_skips_strict_on_supported_and_escalates_flagged():
             "status": "contradicted",
             "rewrite_priority": 3,
             "rationale": "一次判定: 沸点が異なる [2]",
+            "probability": 0.5,
             "supporting_evidence": [2],
             "suggestion": None,
         }
@@ -180,6 +187,7 @@ def test_two_stage_cascade_skips_strict_on_supported_and_escalates_flagged():
             "status": "contradicted",
             "rewrite_priority": 3,
             "rationale": "精密判定: 水は1気圧で100度で沸騰する [2]",
+            "probability": 0.5,
             "supporting_evidence": [2],
             "suggestion": "水は100度で沸騰する [@a2020]。",
         }
@@ -197,3 +205,25 @@ def test_two_stage_cascade_skips_strict_on_supported_and_escalates_flagged():
     assert len(cached_stream) == 1
     assert cached_stream[0].suggestion == "水は100度で沸騰する [@a2020]。"
     assert len(light_flag.calls) == 1 and len(strict_fix.calls) == 1
+
+
+def test_probability_is_clamped_to_status_and_none_when_unverified():
+    def verdict(status, prob):
+        return {
+            "status": status,
+            "rationale": "r",
+            "probability": prob,
+            "rewrite_priority": 1,
+            "supporting_evidence": [],
+            "suggestion": None,
+        }
+
+    def prob(status, p):
+        return run(Verifier(Settings(), FakeLLM(verdict(status, p)))).probability
+
+    # contradicted at 0.95 is clamped down (the model wrote a number inconsistent with its verdict)
+    assert prob("contradicted", 0.95) == 0.4
+    assert prob("supported", 0.2) == 0.6 and prob("supported", 0.93) == 0.93
+    assert prob("partially_supported", 1.0) == 0.59  # never shown as "おおむね確か"
+    assert prob("unverified", 0.5) is None
+    assert run(Verifier(Settings(), FakeLLM()), evidence=[]).probability is None

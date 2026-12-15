@@ -8,7 +8,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 執筆中の文章（Markdown / LaTeX / プレーンテキスト）をリアルタイムにファクトチェックし、「真偽・裏付けステータス」と「書き直し推奨度」を可視化するローカル完結型Webアプリ。
 Paperpileで管理しているローカル論文PDF（Google Drive同期フォルダ等）、ユーザーが画面から追加したWebページ・PDF、Web/学術検索API（Tavily / Semantic Scholar）を根拠ソースとして照合する。
 
-**現状:** 主張抽出はヒューリスティック（文分割＋Markdown/LaTeX構造行フィルタ）。`verifier.py` は `STRICT_LLM_MODEL`（および任意の一次判定 `LIGHT_LLM_MODEL` による2段階カスケード）設定時に LLM で照合し、結果を `verification_cache` テーブルに主張×根拠単位で永続キャッシュする。ベクトル検索は `EMBEDDING_PROVIDER`（`ollama` / `fastembed`）設定時に `sqlite-vec` と FTS5 を RRF で統合するハイブリッド検索として動作する。
+**現状:** 主張抽出はヒューリスティック（文分割＋Markdown/LaTeX構造行フィルタ）。`verifier.py` は `STRICT_LLM_MODEL`（と任意の `LIGHT_LLM_MODEL`）設定時に LLM で照合し、どちらも未設定なら `unverified` を返す。ベクトル検索は `EMBEDDING_MODEL`（Ollama）設定時、根拠の絞り込みは `RERANKER_MODEL` 設定時のみ有効。
 
 ## コマンド
 
@@ -32,6 +32,8 @@ npm run typecheck    # tsc（Lint はこれのみ。ESLint 未導入）
 npm run build
 ```
 
+利用者向けの起動はリポジトリ直下の `./tadasu`（= `backend/` で `uv run tadasu`、`app/cli.py`）。画面のソースが `frontend/dist` より新しければビルドし、FastAPI が `frontend/dist` を `/` に配信するので1プロセス・1ポートで動く（`main.FRONTEND_DIST`、API より後にマウント）。
+
 `.claude/launch.json` に `backend` / `frontend` の起動設定がある。設定は `.env.example` を参照（`backend/.env` かリポジトリ直下 `.env` を読む）。
 
 ## アーキテクチャ（1回の検証の流れ）
@@ -40,28 +42,44 @@ npm run build
 2. **デバウンスと差分送信**（`hooks/useFactCheck.ts` + `lib/resultCache.ts`）: 入力停止 2.5 秒、文末記号の入力時は 0.6 秒で発火。`done` まで受信し終えた段落ハッシュだけを「完了」とみなし、それ以外を送る。新しい検証が始まると前のストリームを閉じ、未完了段落の途中結果は捨てて再送する。
 3. **2段階のSSE**（`backend/app/main.py`）: EventSource は GET しかできないため `POST /api/check` → `job_id`、`GET /api/check/{job_id}/stream` で `result`* → `done`（または `error`）を受信。ジョブは最初の GET で消費されるため、フロントは EventSource の自動再接続を許さず `error` で必ず閉じる。パイプラインはストリーム内で実行されるので、接続を閉じれば処理もキャンセルされる。
 4. **パイプライン**（`services/pipeline.py`）: `claim_extractor` → `retriever` → `verifier` を主張ごとに並列実行（`MAX_CONCURRENT_CLAIMS`）し、完了順に返す。
-5. **根拠検索**（`services/retriever.py` + `services/embedder.py`）: ローカル（`sqlite_store`、同期なので `asyncio.to_thread`）と Web 検索を並列実行。`EMBEDDING_PROVIDER` 設定時は FTS5 と `sqlite-vec` を RRF（Reciprocal Rank Fusion）で統合する。主張に引用キー（`[@key]` / `\cite{key}`）があればその論文を優先検索し、日英ギャップ等でヒットがない場合は BibTeX Abstract・冒頭チャンクにフォールバックする。
-6. **配置・表示・引用補完**: 結果の位置は「段落ハッシュ＋段落内オフセット」。フロントは現在の段落一覧から絶対位置を再計算する（`ResultCache.place`）。`EditorPane` は `[@`・`@`・`\cite{` 入力時に `/api/papers/citations` の書誌候補からインメモリ補完を提供する（`lib/citations.ts`）。根拠カードのローカルPDFは `/api/papers/{id}/pdf#page=N` で該当ページを直接開ける。
+5. **根拠検索**（`services/retriever.py`）: ローカル（`sqlite_store`、同期なので `asyncio.to_thread`）と Web 検索を並列実行。ローカルは全文検索（FTS5）とベクトル検索（sqlite-vec、コサイン）を RRF（`fuse`）で統合する。ベクトル側は `VECTOR_MIN_SIMILARITY`（既定 0.4）未満を捨てる（捨てないと常に何かしら返り、無関係な根拠で毎回 LLM を呼ぶことになる）。0.4 は qwen3-embedding:0.6b＋クエリ指示文で、約700字の区画を使って実測した値（関連ペア 0.49〜0.73）。区画が長いほど類似度は下がるので、0.5 以上にすると関連する根拠を落とす。クエリの埋め込みに失敗したら全文検索だけで続ける。LLM には区画全体（最大1200字）を渡す。主張に引用キー（`[@key]` / `\cite{key}`）があれば、その論文を先に検索して上位に置く。1件もヒットしなければ（日本語の文から英語の論文を引用した場合など）、その論文の Abstract・冒頭の区画を根拠にする（`get_fallback_chunks`）。引用論文内のベクトル検索は、KNN の上位から漏れないよう対象論文の区画を全件比較する。片方が失敗しても他方の結果は返す。最後に、リランカー（`services/reranker.py`）を設定していれば全根拠を採点し、`RERANKER_MIN_SCORE` 未満を捨てる（引用した論文の根拠は先頭のまま）。全部捨てられると verifier は LLM を呼ばずに `unverified` を返す。リランカーの失敗時は絞り込まずに続ける。
+6. **配置と表示**: 結果の位置は「段落ハッシュ＋段落内オフセット」。フロントは現在の段落一覧から絶対位置を再計算する（`ResultCache.place`）。`EditorPane` は結果の計算元テキスト（`sourceDoc`）が現在の本文と完全一致するときだけデコレーションを差し替え、それ以外は既存デコレーションを編集に追従（map）させる。修正案の適用も対象範囲の本文が主張テキストと一致する場合のみ行う。引用キー補完は `lib/citations.ts` が `[@`・`@`・`\cite{` の入力時に `/api/papers/citations` の候補を絞り込む。ローカル PDF の根拠は `Evidence.pdf_url`（`/api/papers/{id}/pdf#page=N`）で該当ページを開く。
 
-7. **LLM照合**（`services/verifier.py` + `services/llm.py`）: 主張・段落の文脈・番号付き根拠を渡し、`VerdictOutput` を構造化出力で受け取る。Anthropic は強制ツール呼び出し（`tool_choice`）＋ `tools`/`system` への Prompt Caching（`cache_control`）、Ollama は `/api/chat` の `format` に JSON Schema を渡す。`LIGHT_LLM_MODEL` と `STRICT_LLM_MODEL` を両方設定すると、一次判定で `partially_supported`/`contradicted`（または推奨度2以上）になった主張だけを上位モデルへエスカレーションし、SSE で段階的に上書き配信する。成功した判定は SQLite `verification_cache` に保存する。修正案は `clean_suggestion` で後処理する（元の文にない引用キーの除去、「旧 → 新」形式の破棄）。
+7. **LLM照合**（`services/verifier.py` + `services/llm.py`）: 主張・段落の文脈・番号付き根拠を渡し、`VerdictOutput` を構造化出力で受け取る。Anthropic は強制ツール呼び出し（`tool_choice`）、Ollama は `/api/chat` の `format` に JSON Schema を渡す。`tools` と `system` には `cache_control` を付ける。`LIGHT_LLM_MODEL` と `STRICT_LLM_MODEL` の両方を設定すると、一次判定で要修正になった主張だけを上位モデルに回し、同じ claim id の結果を2回流して上書きする。判定は `verification_cache` テーブルに保存する。根拠ゼロなら LLM を呼ばない。LLM の失敗はその主張だけ `unverified` にしてストリームは続ける。修正案は `clean_suggestion` で後処理する（元の文にない引用キーの除去、「旧 → 新」形式の破棄）。
+8. **確からしさの表示**: `VerificationResult.probability`（0〜1、判定不能なら null）を `frontend/src/lib/confidence.ts` が4段階（0.8 / 0.6 / 0.4 区切り）に分ける。エディタで色を付けるのは段階3・4（`isFlagged`）だけで、それ以外も装飾自体は置くのでホバーで詳細が出る。ホバーは装飾（`decorationField`）の `spec.result` から結果を引くので、本文を編集して位置がずれた後もカードが文に追従する。
+9. **手動検証と確認済み**: 手動範囲は `EditorPane` の `manualField`（編集に追従）が持ち、`onManualChange` で App に渡す。`manualSegments` が `forced: true` のセグメントにし、ハッシュは `manual\0` + 本文（同じ本文の段落とキャッシュを共有しないため）。バックエンドは forced を文分割・フィルタなしの1主張にする。OK 済みの文は本文（trim）をキーに localStorage に保存し、`CheckRequest.skip` で送ってパイプラインが除外する。本文が変われば一致しなくなり、自動で再検証される。OK を取り消したときは、その文を含むセグメントを `ResultCache.forget` で未完了に戻す（OK 中に検証した段落にはその文の結果がないため）。
+10. **文書の保存**: 本文・手動範囲・ファイル名・最後に保存した本文を `lib/documentStore.ts` が localStorage に自動保存し、起動時に `EditorPane` の `initialDoc` / `initialManual` へ渡す（以後の本文はエディタが持つ）。ファイルの読み書きは `lib/fileAccess.ts`（File System Access API、なければ input とダウンロード）。ファイルハンドルは保存できないので、再読み込み後の保存は保存先を聞く。ファイルを開くと `EditorHandle.load` が本文を差し替え、手動範囲と装飾を消す。
 
 **ユーザー追加資料**（`routes_sources.py` + `services/sources.py`）: 「資料」タブから URL 追加・PDF アップロード・削除ができる。どれも Paperpile の論文と同じ `papers` テーブルに入り、`kind` 列で区別する（`paperpile` / `pdf` / `web`）。Web ページは trafilatura で本文だけ抽出し（文字コードは自動判定させるため bytes のまま渡す）、ページ番号のない資料のチャンクは `page=0`。アップロード PDF は内容の SHA-256 をファイル名にして `SOURCES_DIR` に保存するので、同じファイルの再アップロードは同じ行を更新する。資料が変わるとフロントは `recheckAll` でキャッシュを捨てて全文を再検証する。API から削除できるのは `pdf` / `web` だけで、Paperpile の論文はインデクサが管理する。
 
-`indexer.py`（および `routes_papers.py` の `/api/papers/sync`・`PAPERPILE_AUTO_SYNC` 監視タスク）は、PDFをページ単位で約1200字チャンクに分割して格納する。Paperpile の BibTeX（ローカル `.bib` または `PAPERPILE_BIB_URL`、`bibtex.py` で LaTeX 記法をデコードして読む）があれば `paper_matcher.py` で各PDFを引用キー・DOI/URL・Abstract に対応付ける。ローカルPDFが未取得でも BibTeX に `abstract` があれば `bib:{key}` として索引化し、削除・移動された古い行は自動削除する。`EMBEDDING_PROVIDER` 設定時は未埋め込みの既存チャンクも差分バックフィルする。
+**リランカー**（`services/reranker.py`）: fastembed（ONNX Runtime、CPU）のクロスエンコーダで主張と根拠の関連度（ロジットを sigmoid で 0〜1）を出す。モデルは初回に Hugging Face から `RERANKER_CACHE_DIR`（`data/models`）へ取得し、サーバー起動時に裏で読み込む（`warm_up`）。評価は `backend/eval/`（`cases.jsonl` の正解付き例文と `run.py`、結果は `eval/README.md`）。
+
+**埋め込み**（`services/embeddings.py`）: `VectorIndex` が埋め込みモデルとストアをつなぐ。`chunks_vec` の次元はモデルで決まるため起動時には作らず、`prepare` が1回埋め込んで次元を調べてから `configure_vec` で作る。モデル名と次元は `meta` テーブルに保存し、変わったらテーブルを作り直す。`ready`（保存済みベクトルのモデル＝設定中のモデル）のときだけ検索に使う。`backfill` はベクトルのない区画を埋めるだけの冪等な処理で、サーバー起動時（バックグラウンド）、インデクサ実行後、資料追加時（応答前）に呼ばれる。同時実行はロックで1本にする。
+
+**Paperpile の同期**（`routes_papers.py`）: `POST /api/papers/sync` と `PAPERPILE_AUTO_SYNC` の監視タスクが `index_directory` を呼ぶ（ロックで1本ずつ）。埋め込みは応答後に裏で作る。PDF のない文献は Abstract を `bib:{key}` という path の行として索引化する。
+
+`indexer.py` は CLI からも実行でき、PDFをページ単位で約1200字チャンクに分割して格納する。Paperpile の BibTeX（`bibtex.py` で読む）があれば `paper_matcher.py` で各PDFを引用キーに対応付ける。実際の Paperpile エクスポートには `file` フィールドがないため、主な経路は「ファイル名 `著者 年 - タイトル.pdf` のタイトル部分 ↔ BibTeX の title」の正規化一致・前方一致（長いタイトルは途中で切れる）。ファイル名ではタイトル中の `:` が ` - ` に置き換わり、著者がいない論文は先頭が `切れたタイトル...` になる。PDF が未変更でも BibTeX が変わっていれば書誌情報だけ更新する（`update_paper_meta`）。
 
 ### 守るべき不変条件
 - **型の同期**: `backend/app/schemas.py`（Pydantic）と `frontend/src/types/factcheck.ts` は同一スキーマ。片方を変えたら必ずもう片方も更新する。LLM の構造化出力スキーマもこの Pydantic モデルから生成する（`verifier.VerdictOutput`）。
 - **全文検索は trigram トークナイザ**: 日本語に単語境界がないため。クエリは `build_fts_query` で 3 文字以上の引用符付き部分文字列の OR に変換する（長いトークンは 4 文字ずつ分割）。FTS5 に生テキストを直接渡さない。
 - **SQLite 接続は共有・ロック必須**: API（イベントループ）と検索（`asyncio.to_thread` のワーカー）が同じ接続を使うため、`SqliteStore` の公開メソッドはすべて `@_locked` を付ける。スキーマ変更は `_init_schema` に既存DB向けの `ALTER TABLE` も書く。
 - **チャンクIDの共有**: `chunks.id` = `chunks_fts.rowid` = `chunks_vec.rowid`。論文の再インデックス時は `upsert_paper` が3テーブルから古いチャンクを削除する。
+- **リランカーのしきい値は低く保つ**: リランカーは主張と矛盾する根拠を「関連が低い」と採点する。しきい値を上げると誤りを示す根拠が消えて `unverified`（色なし）になり、誤りを見逃す。既定 0.1 は `eval/` で jina-reranker-v2-base-multilingual を測って決めた値。モデルやしきい値を変えるときは `uv run python eval/run.py` で「誤りの見逃し」を確認する。
+- **同期で既存の登録を失わない**: `index_directory` が行を消してよいのは、取得元を実際に確認できたときだけ。フォルダがない・PDF が0件・サブフォルダだけの指定・BibTeX が0件のときは消さず、引用キーも外さない（Google Drive 未接続やログイン画面の HTML で全件消えるのを防ぐ）。
+- **判定の再利用は LLM への入力が同じときだけ**: `build_cache_key` は system・スキーマ・プロンプト全文・モデルのハッシュ。プロンプトに項目を足せば自動でキーも変わる。文脈は主張より前だけを渡す（`preceding_context`）ので、後ろの編集では再照合しない。
+- **確率は判定と整合させる**: `verifier.PROBABILITY_RANGE` で判定ごとに範囲を制限する（supported ≥0.6、partially ≤0.59、contradicted ≤0.4）。この境界は `confidence.ts` の段階の区切りと対応しているので、片方を変えたらもう片方も見直す。`unverified` は必ず null（50% と表示しない）。`VerdictOutput` では、理由を書かせてから確率を答えさせるため、`probability` を `rationale` の後に置いている。
+- **ホバーカードは textContent だけで作る**: 理由・根拠・タイトルは LLM や Web ページ由来なので、`claimTooltip.ts` で innerHTML を使わない。Tailwind のクラス名は文字列の加工で作らず、ソース中にそのまま書く（加工して作ったクラス名は生成されない）。
 - **LLM 出力スキーマはフラットに、全フィールド必須に**: `VerdictOutput` は `$defs` を生まないよう Enum ではなく `Literal` を使い、デフォルト値を持たせない。小型モデル（qwen3:4b で確認）は任意フィールドを黙って省略し、修正案が一切返らなくなる。
 - **LLM が勝手な引用を足す前提で扱う**: 小型モデルは `[@1]` `[@key]` のような存在しない引用を付けがち。修正案をエディタに適用する前に必ず `clean_suggestion` を通す。
 - **テストは実 LLM を呼ばない**: `conftest.py` で `STRICT_LLM_MODEL=""` にしている。verifier のテストは `FakeLLM` を、クライアントのテストは `MockTransport` を使う（Anthropic SDK は `httpx` ではなく `httpx2` を使うので、そちらの `MockTransport` が必要）。FakeLLM に渡す辞書が `VerdictOutput` の検証に落ちると例外経路に入り、別の理由でテストが通ってしまうため、`status` も併せて確認する。
 - **曖昧なら対応付けない**: `PaperLibrary.match` は候補が一意に決まらなければ `None` を返す。誤った引用キーが付くと、verifier が別の論文を「著者が引用した文献」として信頼してしまうため、取りこぼしより誤対応のほうが害が大きい。
 - **プロバイダ切替は `config.py` 経由**: 検索プロバイダ・LLM・APIキーは `Settings` から読む。サービス層にハードコードしない。
+- **API はローカルの自分のブラウザ専用**: ログインがないので、`main.local_only` で Host が `ALLOWED_HOSTS`（localhost / 127.0.0.1 / ::1）以外を拒否し（DNS リバインディング対策）、Origin 付きの更新系リクエストは自ページか `CORS_ORIGINS` からのものだけ通す。JSON 以外の本文を受ける API（PDF アップロード）は Content-Type を必ず検査する（text/plain などはプリフライトなしで他サイトから送れる）。`./tadasu` は 127.0.0.1 固定で、`--host` は意図的に用意していない。テストの TestClient は `base_url="http://localhost:8000"` にしている。
+- **外部由来の URL はそのままリンクにしない**: 根拠や資料の URL は `lib/safeUrl.ts` の `safeHref` を通し、http(s) だけをリンクにする。例外は自分の API が組み立てる `pdf_url` だけ。
 - **ローカル完結**: 論文本文とインデックスはローカル SQLite のみ。外部に出るのは検索クエリと LLM 呼び出しだけ。
 
 ## 技術スタック
 - Frontend: React 19 + Vite + TypeScript、CodeMirror 6、Tailwind CSS v4（`@tailwindcss/vite`）、vitest
 - Backend: Python 3.11+ / FastAPI / Uvicorn、PyMuPDF、SQLite（FTS5 + sqlite-vec）、httpx、pydantic-settings、pytest、ruff
-- LLM: 厳密な照合・修正案生成は Anthropic（`anthropic` SDK）または Ollama。主張抽出用の軽量 LLM は未接続。いずれも構造化出力を使う。
+- LLM: 厳密な照合・修正案生成は Anthropic（`anthropic` SDK）または Ollama。軽量 LLM（`LIGHT_LLM_*`）は任意の一次判定用。いずれも構造化出力を使う。

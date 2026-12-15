@@ -18,14 +18,23 @@ class VerificationStatus(StrEnum):
 
 
 class Segment(BaseModel):
-    """A paragraph of the document. `hash` is computed by the frontend over `text`."""
+    """A paragraph of the document, or a span the user selected for checking.
+
+    `hash` is computed by the frontend. A `forced` segment is checked as one claim as-is:
+    no sentence splitting and no "is this checkable" filter. `context` is the surrounding
+    paragraph for a forced span (given to the verifier).
+    """
 
     hash: str
     text: str
+    forced: bool = False
+    context: str | None = None
 
 
 class CheckRequest(BaseModel):
     segments: list[Segment]
+    # Claim texts the user marked OK: not verified again until their text changes
+    skip: list[str] = Field(default_factory=list)
 
 
 class CheckJob(BaseModel):
@@ -58,6 +67,9 @@ class VerificationResult(BaseModel):
     # 0 = no change needed … 3 = rewrite strongly recommended
     rewrite_priority: int = Field(ge=0, le=3)
     rationale: str
+    # Estimated probability (0-1) that the claim is true given the evidence.
+    # None when it could not be judged (unverified, no evidence, no LLM).
+    probability: float | None = Field(default=None, ge=0, le=1)
     evidence: list[Evidence] = Field(default_factory=list)
     suggestion: str | None = None
 
@@ -89,7 +101,6 @@ class PaperpileSyncStats(BaseModel):
     relinked: int
     bib_indexed: int
     removed: int
-    embedded: int = 0
     failed: int
     unmatched: list[str] = Field(default_factory=list)
 

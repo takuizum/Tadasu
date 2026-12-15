@@ -14,9 +14,10 @@ backfilled automatically.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import logging
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pymupdf
@@ -24,7 +25,7 @@ import pymupdf
 from app.config import get_settings
 from app.db.sqlite_store import PaperMeta, SqliteStore
 from app.services.bibtex import load_bibtex
-from app.services.embedder import Embedder, make_embedder
+from app.services.embeddings import make_vector_index
 from app.services.paper_matcher import PaperLibrary
 
 log = logging.getLogger(__name__)
@@ -67,6 +68,10 @@ def paper_meta(pdf: Path, mtime: float, library: PaperLibrary | None) -> PaperMe
     )
 
 
+# `papers.path` of a BibTeX entry indexed from its abstract, without a PDF
+BIB_PREFIX = "bib:"
+
+
 @dataclass
 class IndexStats:
     indexed: int = 0
@@ -74,129 +79,118 @@ class IndexStats:
     relinked: int = 0  # PDF unchanged, bibliographic data updated
     bib_indexed: int = 0  # BibTeX entries without a local PDF indexed via their abstract
     removed: int = 0  # Stale Paperpile rows deleted because PDF/BibTeX entry disappeared
-    embedded: int = 0  # Chunks embedded (new + backfilled)
     failed: int = 0
     unmatched: list[str] = field(default_factory=list)
-
-
-_BACKFILL_BATCH = 64
-
-
-def _embed_pages(
-    store: SqliteStore, embedder: Embedder | None, pages: list[tuple[int, str]]
-) -> list[list[float]] | None:
-    if embedder is None or not store.vec_enabled or not pages:
-        return None
-    try:
-        return embedder.embed_documents([text for _, text in pages])
-    except Exception as e:
-        log.warning("embedding failed (chunks will be stored without vectors): %s", e)
-        return None
-
-
-def backfill_embeddings(store: SqliteStore, embedder: Embedder) -> int:
-    """Compute embeddings for any chunks currently in SQLite that lack a row in `chunks_vec`."""
-    if not store.vec_enabled:
-        return 0
-    missing = store.chunks_missing_embeddings()
-    if not missing:
-        return 0
-    total = 0
-    for i in range(0, len(missing), _BACKFILL_BATCH):
-        batch = missing[i : i + _BACKFILL_BATCH]
-        try:
-            vecs = embedder.embed_documents([text for _, text in batch])
-        except Exception as e:
-            log.warning("embedding backfill stopped early after %d chunks: %s", total, e)
-            break
-        store.set_embeddings([(cid, vec) for (cid, _), vec in zip(batch, vecs, strict=True)])
-        total += len(batch)
-    return total
 
 
 def index_directory(
     store: SqliteStore,
     pdf_dir: Path | None,
     library: PaperLibrary | None = None,
-    embedder: Embedder | None = None,
 ) -> IndexStats:
+    """Bring the Paperpile rows in line with `pdf_dir` and the BibTeX `library`.
+
+    Rows are deleted only when their source was really looked at: a missing or empty folder
+    (Google Drive not mounted yet), a subfolder given on the command line, or an empty BibTeX
+    must never wipe papers or citation keys that were indexed before.
+    """
     stats = IndexStats()
-    seen_paths: set[str] = set()
-    matched_keys: set[str] = set()
+    if library is not None and not library.entries:
+        log.warning("BibTeX has no entries: keeping the existing bibliographic data")
+        library = None
 
-    if pdf_dir and pdf_dir.is_dir():
-        for pdf in sorted(pdf_dir.rglob("*.pdf")):
-            path_str = str(pdf)
-            seen_paths.add(path_str)
-            mtime = pdf.stat().st_mtime
+    if pdf_dir is not None:
+        if pdf_dir.is_dir():
+            _sync_pdfs(store, pdf_dir, library, stats)
+        else:
+            log.warning("PDF folder not found, keeping its papers: %s", pdf_dir)
+    if library is not None:
+        _sync_abstracts(store, library, stats)
+    return stats
+
+
+def _sync_pdfs(
+    store: SqliteStore, pdf_dir: Path, library: PaperLibrary | None, stats: IndexStats
+) -> None:
+    found: set[str] = set()
+    for pdf in sorted(pdf_dir.rglob("*.pdf")):
+        found.add(str(pdf))
+        mtime = pdf.stat().st_mtime
+        stored = store.get_paper(str(pdf))
+        if library is None and stored:
+            meta = replace(stored, mtime=mtime)  # no BibTeX this time: keep what we know
+        else:
             meta = paper_meta(pdf, mtime, library)
-            if meta.citation_key:
-                matched_keys.add(meta.citation_key)
-            elif library:
-                stats.unmatched.append(pdf.name)
-            stored = store.get_paper(path_str)
-            if stored and stored.mtime == mtime:
-                if stored == meta:
-                    stats.unchanged += 1
-                else:
-                    store.update_paper_meta(meta)
-                    stats.relinked += 1
-                continue
-            try:
-                pages = extract_pages(pdf)
-            except Exception as e:  # broken/encrypted PDFs should not stop the run
-                log.warning("failed to parse %s: %s", pdf, e)
-                stats.failed += 1
-                continue
-            if not pages and meta.abstract:
-                pages = [(0, chunk) for chunk in chunk_text(meta.abstract)]
-            vecs = _embed_pages(store, embedder, pages)
-            store.upsert_paper(meta, pages, vecs)
-            if vecs:
-                stats.embedded += len(vecs)
-            stats.indexed += 1
-            log.info("indexed %s (%d chunks, key=%s)", pdf.name, len(pages), meta.citation_key)
+        if library and meta.citation_key is None:
+            stats.unmatched.append(pdf.name)
+        if stored and stored.mtime == mtime:
+            if stored == meta:
+                stats.unchanged += 1
+            else:
+                store.update_paper_meta(meta)
+                stats.relinked += 1
+            continue
+        try:
+            pages = extract_pages(pdf)
+        except Exception as e:  # broken/encrypted PDFs should not stop the run
+            log.warning("failed to parse %s: %s", pdf, e)
+            stats.failed += 1
+            continue
+        if not pages and meta.abstract:  # scanned PDF without a text layer
+            pages = [(0, chunk) for chunk in chunk_text(meta.abstract)]
+        store.upsert_paper(meta, pages)
+        stats.indexed += 1
+        log.info("indexed %s (%d chunks, key=%s)", pdf.name, len(pages), meta.citation_key)
 
-    if library:
-        for entry in library.entries:
-            if entry.key in matched_keys or not entry.abstract:
-                continue
-            bib_path = f"bib:{entry.key}"
-            seen_paths.add(bib_path)
-            bib_meta = PaperMeta(
-                path=bib_path,
-                title=entry.title or entry.key,
-                citation_key=entry.key,
-                authors=entry.authors,
-                year=entry.year,
-                url=entry.url,
-                doi=entry.doi,
-                abstract=entry.abstract,
-            )
-            stored = store.get_paper(bib_path)
-            if stored == bib_meta:
-                continue
-            pages = [(0, chunk) for chunk in chunk_text(entry.abstract)]
-            vecs = _embed_pages(store, embedder, pages)
-            store.upsert_paper(bib_meta, pages, vecs)
-            if vecs:
-                stats.embedded += len(vecs)
-            stats.bib_indexed += 1
+    stale = [
+        paper_id
+        for paper_id, row in store.list_papers_by_kind("paperpile")
+        if not _is_bib_row(row) and row.path not in found and Path(row.path).is_relative_to(pdf_dir)
+    ]
+    if stale and not found:
+        log.warning("no PDFs in %s, keeping %d indexed papers", pdf_dir, len(stale))
+        return
+    for paper_id in stale:
+        store.delete_paper(paper_id)
+        stats.removed += 1
 
-    # Remove stale Paperpile entries (deleted/moved PDFs or bib-only rows now backed by a PDF)
-    for paper_id, existing in store.list_papers_by_kind("paperpile"):
-        if existing.path not in seen_paths:
+
+def _sync_abstracts(store: SqliteStore, library: PaperLibrary, stats: IndexStats) -> None:
+    """Index the abstract of every BibTeX entry that has no indexed PDF."""
+    rows = store.list_papers_by_kind("paperpile")
+    with_pdf = {row.citation_key for _, row in rows if not _is_bib_row(row)}
+    wanted: set[str] = set()
+    for entry in library.entries:
+        if entry.key in with_pdf or not entry.abstract:
+            continue
+        meta = PaperMeta(
+            path=f"{BIB_PREFIX}{entry.key}",
+            title=entry.title or entry.key,
+            citation_key=entry.key,
+            authors=entry.authors,
+            year=entry.year,
+            url=entry.url,
+            doi=entry.doi,
+            abstract=entry.abstract,
+        )
+        wanted.add(meta.path)
+        if store.get_paper(meta.path) == meta:
+            continue
+        store.upsert_paper(meta, [(0, chunk) for chunk in chunk_text(entry.abstract)])
+        stats.bib_indexed += 1
+    for paper_id, row in rows:
+        if _is_bib_row(row) and row.path not in wanted:
             store.delete_paper(paper_id)
             stats.removed += 1
 
-    if embedder is not None:
-        stats.embedded += backfill_embeddings(store, embedder)
 
-    return stats
+def _is_bib_row(meta: PaperMeta) -> bool:
+    return meta.path.startswith(BIB_PREFIX)
 
 
 def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
+    logging.getLogger("httpx").setLevel(logging.WARNING)  # one line per embed batch is noise
     settings = get_settings()
     parser = argparse.ArgumentParser(description="Index Paperpile PDFs into SQLite")
     parser.add_argument("pdf_dir", nargs="?", type=Path, default=settings.paperpile_dir)
@@ -218,24 +212,36 @@ def main(argv: list[str] | None = None) -> int:
     else:
         log.warning("no BibTeX given (--bib / PAPERPILE_BIB): citation keys will not be set")
 
-    store = SqliteStore(settings.db_path, settings.embedding_dim)
-    embedder = make_embedder(settings)
-    s = index_directory(store, args.pdf_dir, library, embedder)
+    store = SqliteStore(settings.db_path)
+    s = index_directory(store, args.pdf_dir, library)
     log.info(
-        "done: %d indexed, %d unchanged, %d relinked, %d bib-only, "
-        "%d removed, %d embedded, %d failed",
+        "done: %d indexed, %d unchanged, %d relinked, %d bib-only, %d removed, %d failed",
         s.indexed,
         s.unchanged,
         s.relinked,
         s.bib_indexed,
         s.removed,
-        s.embedded,
         s.failed,
     )
     if s.unmatched:
         shown = ", ".join(s.unmatched[:10]) + (" …" if len(s.unmatched) > 10 else "")
         log.warning("%d PDFs matched no BibTeX entry: %s", len(s.unmatched), shown)
+
+    vectors = make_vector_index(store, settings)
+    if vectors is None:
+        log.info("EMBEDDING_MODEL not set: skipping embeddings (full-text search only)")
+        return 0
+    try:
+        n = asyncio.run(vectors.backfill(on_progress=_log_progress))
+        log.info("embedded %d chunks with %s", n, vectors.embedder.model)
+    except Exception as e:
+        # The server retries missing embeddings at startup, so this is not fatal
+        log.error("embedding failed (is Ollama running?): %s", e)
     return 0
+
+
+def _log_progress(done: int, total: int) -> None:
+    log.info("embeddings: %d / %d chunks", done, total)
 
 
 if __name__ == "__main__":

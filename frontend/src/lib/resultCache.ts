@@ -33,6 +33,14 @@ export class ResultCache {
     this.results.set(h, list);
   }
 
+  /** Forget these segments entirely so they are checked again. */
+  forget(hashes: Iterable<string>): void {
+    for (const h of hashes) {
+      this.results.delete(h);
+      this.complete.delete(h);
+    }
+  }
+
   /** Forget everything, e.g. after the evidence sources changed. */
   clear(): void {
     this.results.clear();
@@ -48,7 +56,12 @@ export class ResultCache {
     const placed: PlacedResult[] = [];
     for (const seg of segments) {
       for (const r of this.results.get(seg.hash) ?? []) {
-        placed.push({ ...r, from: seg.from + r.claim.start, to: seg.from + r.claim.end });
+        placed.push({
+          ...r,
+          from: seg.from + r.claim.start,
+          to: seg.from + r.claim.end,
+          manual: seg.forced === true,
+        });
       }
     }
     return placed.sort((a, b) => a.from - b.from);

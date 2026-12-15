@@ -1,5 +1,8 @@
-"""Gather evidence for a claim from the local paper index and web/scholarly search, in parallel.
+"""Gather evidence for a claim from the local index and web/scholarly search, in parallel.
 
+Local search is hybrid: full-text (FTS5 trigram, exact wording) and, when an embedding model
+is configured and its vectors are built, vector search (meaning; also Japanese text against
+English papers). The two rankings are merged with Reciprocal Rank Fusion.
 Papers matching the claim's citation keys are searched first and listed ahead of others.
 """
 
@@ -14,7 +17,8 @@ import httpx
 from app.config import Settings
 from app.db.sqlite_store import ChunkHit, SqliteStore
 from app.schemas import Claim, Evidence
-from app.services.embedder import Embedder
+from app.services.embeddings import VectorIndex
+from app.services.reranker import Reranker
 
 log = logging.getLogger(__name__)
 
@@ -22,8 +26,10 @@ _CITATION_MARKUP_RE = re.compile(
     r"\[[^\]]*@[^\]]*\]"  # Pandoc [@key]
     r"|\\[a-zA-Z]*cite[a-zA-Z]*\*?(\[[^\]]*\])*\{[^}]*\}"  # LaTeX \cite{key}
 )
-_SNIPPET_CHARS = 800
-_RRF_K = 60
+# Whole chunks (indexer.CHUNK_CHARS) go to the verifier: the matching passage is often not
+# at the start of a chunk, especially for vector hits.
+_SNIPPET_CHARS = 1200
+_RRF_K = 60  # standard Reciprocal Rank Fusion constant
 
 
 def query_text(claim: Claim) -> str:
@@ -37,36 +43,21 @@ def _pdf_url(hit: ChunkHit) -> str | None:
     return f"{base}#page={hit.page}" if hit.page > 0 else base
 
 
-def rrf_merge(fts_hits: list[ChunkHit], vec_hits: list[ChunkHit], limit: int) -> list[ChunkHit]:
-    """Fuse lexical (FTS5) and semantic (sqlite-vec) rankings via Reciprocal Rank Fusion."""
-    if not vec_hits:
-        return fts_hits[:limit]
-    if not fts_hits:
-        return vec_hits[:limit]
+def fuse(rankings: list[list[ChunkHit]], limit: int) -> list[ChunkHit]:
+    """Reciprocal Rank Fusion: a chunk ranked high by either method, or by both, wins."""
     scores: dict[int, float] = {}
-    by_id: dict[int, ChunkHit] = {}
-    for rank, h in enumerate(fts_hits, start=1):
-        scores[h.chunk_id] = scores.get(h.chunk_id, 0.0) + 1.0 / (_RRF_K + rank)
-        by_id[h.chunk_id] = h
-    for rank, h in enumerate(vec_hits, start=1):
-        scores[h.chunk_id] = scores.get(h.chunk_id, 0.0) + 1.0 / (_RRF_K + rank)
-        by_id.setdefault(h.chunk_id, h)
-    ranked = sorted(scores, key=lambda cid: scores[cid], reverse=True)[:limit]
-    return [
-        ChunkHit(
-            chunk_id=by_id[cid].chunk_id,
-            paper_id=by_id[cid].paper_id,
-            page=by_id[cid].page,
-            text=by_id[cid].text,
-            title=by_id[cid].title,
-            citation_key=by_id[cid].citation_key,
-            score=scores[cid],
-            kind=by_id[cid].kind,
-            url=by_id[cid].url,
-            path=by_id[cid].path,
-        )
-        for cid in ranked
-    ]
+    hits: dict[int, ChunkHit] = {}
+    for ranking in rankings:
+        for rank, h in enumerate(ranking):
+            scores[h.chunk_id] = scores.get(h.chunk_id, 0.0) + 1.0 / (_RRF_K + rank + 1)
+            hits.setdefault(h.chunk_id, h)
+    ordered = sorted(scores, key=lambda i: scores[i], reverse=True)[:limit]
+    out = []
+    for i in ordered:
+        h = hits[i]
+        h.score = scores[i]
+        out.append(h)
+    return out
 
 
 class Retriever:
@@ -74,17 +65,25 @@ class Retriever:
         self,
         store: SqliteStore,
         settings: Settings,
+        vectors: VectorIndex | None = None,
+        reranker: Reranker | None = None,
         http: httpx.AsyncClient | None = None,
-        embedder: Embedder | None = None,
     ) -> None:
         self.store = store
         self.settings = settings
+        self.vectors = vectors
+        self.reranker = reranker
         self.http = http
-        self.embedder = embedder
 
     async def retrieve(self, claim: Claim) -> list[Evidence]:
+        query_vec = None
+        if self.vectors and self.vectors.ready:
+            try:
+                query_vec = await self.vectors.embed_query(query_text(claim))
+            except Exception as e:  # embedding server down: full-text search still works
+                log.warning("query embedding failed, using full-text only: %s", e)
         local, web = await asyncio.gather(
-            asyncio.to_thread(self._search_local, claim),
+            asyncio.to_thread(self._search_local, claim, query_vec),
             self._search_web(claim),
             return_exceptions=True,
         )
@@ -94,39 +93,58 @@ class Retriever:
                 log.warning("%s search failed: %s", name, result)
             else:
                 evidence.extend(result)
+        if self.reranker and evidence:
+            evidence = await self._rerank(claim, evidence)
         return evidence
+
+    async def _rerank(self, claim: Claim, evidence: list[Evidence]) -> list[Evidence]:
+        """Drop evidence the cross-encoder judges unrelated; best first, cited papers first."""
+        try:
+            scores = await self.reranker.score(query_text(claim), [e.snippet for e in evidence])
+        except Exception as e:  # model missing or broken: keep the unfiltered evidence
+            log.warning("reranking failed, evidence not filtered: %s", e)
+            return evidence
+        cited = set(claim.citation_keys)
+        kept = [
+            ev.model_copy(update={"score": round(s, 3)})
+            for ev, s in zip(evidence, scores, strict=True)
+            if s >= self.settings.reranker_min_score
+        ]
+        kept.sort(key=lambda ev: (ev.citation_key not in cited, -ev.score))
+        return kept
 
     # ---- local ----------------------------------------------------------------------------
 
-    def _embed_query(self, q: str) -> list[float] | None:
-        if self.embedder is None or not self.store.vec_enabled or not q:
-            return None
-        try:
-            return self.embedder.embed_query(q)
-        except Exception as e:
-            log.warning("query embedding failed (falling back to FTS5 only): %s", e)
-            return None
+    def _ranked(self, q: str, query_vec: list[float] | None, key: str | None) -> list[ChunkHit]:
+        limit = self.settings.evidence_per_source
+        rankings = [self.store.search_fts(q, limit=limit * 2, citation_key=key)]
+        if query_vec is not None:
+            min_sim = self.settings.vector_min_similarity
+            rankings.append(
+                [
+                    h
+                    for h in self.store.search_vec(query_vec, limit=limit * 2, citation_key=key)
+                    if h.score >= min_sim
+                ]
+            )
+        return fuse(rankings, limit)
 
-    def _search_local(self, claim: Claim) -> list[Evidence]:
+    def _search_local(self, claim: Claim, query_vec: list[float] | None = None) -> list[Evidence]:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
-        q_vec = self._embed_query(q)
         hits: list[ChunkHit] = []
         seen: set[int] = set()
         for key in claim.citation_keys:
-            fts_key = self.store.search_fts(q, limit=limit, citation_key=key)
-            vec_key = self.store.search_vec(q_vec, limit=limit, citation_key=key) if q_vec else []
-            key_hits = rrf_merge(fts_key, vec_key, limit)
-            if not key_hits:
-                key_hits = self.store.get_fallback_chunks(key, limit=min(2, limit))
+            # A Japanese claim shares no words with the English paper it cites: without a hit,
+            # show the verifier that paper's abstract / opening instead of nothing
+            key_hits = self._ranked(q, query_vec, key) or self.store.get_fallback_chunks(
+                key, limit=min(2, limit)
+            )
             for h in key_hits:
                 if h.chunk_id not in seen:
                     hits.append(h)
                     seen.add(h.chunk_id)
-
-        global_fts = self.store.search_fts(q, limit=limit)
-        global_vec = self.store.search_vec(q_vec, limit=limit) if q_vec else []
-        for h in rrf_merge(global_fts, global_vec, limit):
+        for h in self._ranked(q, query_vec, None):
             if h.chunk_id not in seen:
                 hits.append(h)
                 seen.add(h.chunk_id)

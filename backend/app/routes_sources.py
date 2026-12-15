@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import logging
 import time
 from pathlib import Path
 
@@ -20,10 +21,11 @@ from fastapi import APIRouter, HTTPException, Query, Request, Response
 
 from app.db.sqlite_store import USER_SOURCE_KINDS, PaperMeta, SourceRow, SqliteStore
 from app.schemas import AddUrlRequest, SourceInfo
-from app.services.embedder import Embedder
+from app.services.embeddings import VectorIndex
 from app.services.sources import MAX_BYTES, ExtractedSource, SourceError, fetch_url, pdf_to_source
 
 router = APIRouter(prefix="/api/sources")
+log = logging.getLogger(__name__)
 
 
 def _store(request: Request) -> SqliteStore:
@@ -41,26 +43,22 @@ def _info(row: SourceRow) -> SourceInfo:
     )
 
 
-def _upsert_with_embeddings(
+async def _save(
     store: SqliteStore,
-    meta: PaperMeta,
-    pages: list[tuple[int, str]],
-    embedder: Embedder | None,
-) -> int:
-    vecs: list[list[float]] | None = None
-    if embedder is not None and store.vec_enabled and pages:
-        try:
-            vecs = embedder.embed_documents([t for _, t in pages])
-        except Exception:
-            vecs = None
-    return store.upsert_paper(meta, pages, vecs)
-
-
-async def _save(request: Request, src: ExtractedSource, path: str, kind: str) -> SourceInfo:
-    store = _store(request)
-    embedder: Embedder | None = getattr(request.app.state, "embedder", None)
+    vectors: VectorIndex | None,
+    src: ExtractedSource,
+    path: str,
+    kind: str,
+) -> SourceInfo:
     meta = PaperMeta(path=path, title=src.title, kind=kind, url=src.url, mtime=time.time())
-    paper_id = await asyncio.to_thread(_upsert_with_embeddings, store, meta, src.pages, embedder)
+    paper_id = await asyncio.to_thread(store.upsert_paper, meta, src.pages)
+    if vectors is not None:
+        # Embed now so the re-check the UI starts right after this already uses vectors.
+        # Failure is not fatal: the source is still found by full-text search.
+        try:
+            await vectors.backfill()
+        except Exception as e:
+            log.warning("embedding %s failed: %s", path, e)
     row = next(r for r in store.list_sources() if r.id == paper_id)
     return _info(row)
 
@@ -84,11 +82,16 @@ async def add_url(body: AddUrlRequest, request: Request) -> SourceInfo:
     except httpx.HTTPError as e:
         raise HTTPException(status_code=502, detail=f"取得に失敗しました: {e}") from e
     assert src.url
-    return await _save(request, src, src.url, "web")
+    return await _save(_store(request), request.app.state.vectors, src, src.url, "web")
 
 
 @router.post("/pdf", response_model=SourceInfo)
 async def upload_pdf(request: Request, filename: str = Query(...)) -> SourceInfo:
+    # Not a CORS-safelisted type, so a cross-site page cannot send this without a preflight
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/pdf":
+        raise HTTPException(
+            status_code=415, detail="Content-Type は application/pdf にしてください。"
+        )
     data = await request.body()
     if len(data) > MAX_BYTES:
         raise HTTPException(status_code=413, detail="ファイルが大きすぎます。")
@@ -102,7 +105,7 @@ async def upload_pdf(request: Request, filename: str = Query(...)) -> SourceInfo
     sources_dir.mkdir(parents=True, exist_ok=True)
     dest = sources_dir / f"{hashlib.sha256(data).hexdigest()[:16]}.pdf"
     dest.write_bytes(data)
-    return await _save(request, src, str(dest), "pdf")
+    return await _save(_store(request), request.app.state.vectors, src, str(dest), "pdf")
 
 
 @router.delete("/{source_id}", status_code=204)

@@ -13,12 +13,11 @@ dependencies = [
     "sqlite-vec>=0.1.6",
     "anthropic>=2.20.0",
     "trafilatura>=2.4.0",
+    "fastembed>=0.7",
 ]
 
-[project.optional-dependencies]
-embed = [
-    "fastembed>=0.4",
-]
+[project.scripts]
+tadasu = "app.cli:main"
 
 [dependency-groups]
 dev = [
@@ -45,3 +44,4 @@ select = ["E", "F", "I", "UP", "B"]
 
 [tool.ruff.lint.per-file-ignores]
 "app/services/verifier.py" = ["E501"]  # Japanese prompt text
+"eval/run.py" = ["E501"]  # Japanese table headers
