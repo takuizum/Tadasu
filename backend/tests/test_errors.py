@@ -91,6 +91,8 @@ def test_ollama_messages():
     missing = describe(lambda _: httpx.Response(404, json={"error": "model 'qwen3' not found"}))
     assert "ollama pull qwen3" in missing
     assert "HTTP 400" in describe(lambda _: httpx.Response(400, json={"error": "bad"}))
+    too_long = {"error": "request (5051 tokens) exceeds the available context size (4096 tokens)"}
+    assert "OLLAMA_NUM_CTX" in describe(lambda _: httpx.Response(400, json=too_long))
     not_json = describe(lambda _: httpx.Response(200, json={"message": {"content": "hello"}}))
     assert "構造化出力" in not_json
 

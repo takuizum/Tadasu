@@ -60,6 +60,19 @@ def fuse(rankings: list[list[ChunkHit]], limit: int) -> list[ChunkHit]:
     return out
 
 
+def cap_evidence(evidence: list[Evidence], cited: list[str], limit: int) -> list[Evidence]:
+    """At most `limit` items, in the same order, taken evenly from each cited paper, the rest
+    of the library and the web, so that the first citation cannot crowd out the others."""
+    taken: dict[str, int] = {}
+    turn: list[int] = []  # 0 = best of its group, 1 = second best, ...
+    for ev in evidence:
+        group = f"cited:{ev.citation_key}" if ev.citation_key in cited else ev.source
+        turn.append(taken.get(group, 0))
+        taken[group] = turn[-1] + 1
+    keep = set(sorted(range(len(evidence)), key=lambda i: turn[i])[:limit])
+    return [ev for i, ev in enumerate(evidence) if i in keep]
+
+
 class Retriever:
     def __init__(
         self,
@@ -95,7 +108,7 @@ class Retriever:
                 evidence.extend(result)
         if self.reranker and evidence:
             evidence = await self._rerank(claim, evidence)
-        return evidence
+        return cap_evidence(evidence, claim.citation_keys, self.settings.max_evidence)
 
     async def _rerank(self, claim: Claim, evidence: list[Evidence]) -> list[Evidence]:
         """Drop evidence the cross-encoder judges unrelated; best first, cited papers first.

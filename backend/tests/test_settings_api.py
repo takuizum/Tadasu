@@ -7,6 +7,7 @@ import pytest
 from dotenv import dotenv_values
 
 from app.config import get_settings
+from app.services.embeddings import QWEN3_QUERY_PREFIX, query_prefix
 from app.services.env_file import update_env_file, updated_text
 
 ENV_EXAMPLE = Path(__file__).resolve().parents[2] / ".env.example"
@@ -172,10 +173,24 @@ def test_other_sites_cannot_change_settings(client, env):
 
 
 def test_query_instruction_follows_the_embedding_model(client, env):
+    """Copied from an older .env.example, the instruction must not stay for another model."""
+    with env.open("a") as f:
+        f.write(
+            'EMBEDDING_QUERY_PREFIX="Instruct: Given a claim from a paper, '
+            'retrieve passages that support or refute it\\nQuery: "\n'
+        )
+    get_settings.cache_clear()
+    client.app.state.settings = get_settings()
+    client.put("/api/settings", json={"embedding_model": "bge-m3"})
+    assert query_prefix(get_settings()) == ""
     client.put("/api/settings", json={"embedding_model": "qwen3-embedding:0.6b"})
-    assert get_settings().embedding_query_prefix.startswith("Instruct: ")
+    assert query_prefix(get_settings()) == QWEN3_QUERY_PREFIX
+
+
+def test_embedding_model_can_be_turned_off(client, env):
+    assert get_settings().embedding_model == "qwen3-embedding:0.6b"  # on by default
     client.put("/api/settings", json={"embedding_model": ""})
-    assert get_settings().embedding_query_prefix == ""
+    assert not get_settings().embedding_model and client.app.state.vectors is None
 
 
 def test_saving_waits_for_a_running_sync(client, env, monkeypatch):

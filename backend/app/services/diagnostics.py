@@ -114,21 +114,24 @@ async def collect_diagnostics(
                         level="warning",
                         code="ollama_embedding_missing",
                         message=(
-                            f"Ollama に埋め込みモデル「{ollama_embed}」が見つかりません"
-                            f"（全文検索のみで動作中。`ollama pull {ollama_embed}` で有効化できます）。"
+                            f"意味の近さで探す検索が使えません。`ollama pull {ollama_embed}` を実行してください"
+                            "（自動で使い始めます）。それまでは、日本語の文に合う英語論文の根拠を見落としやすくなります。"
                         ),
                     )
                 )
         except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             level = "error" if ollama_llms else "warning"
+            effect = (
+                "Ollama が起動しているか確認してください。"
+                if ollama_llms
+                else "意味の近さで探す検索が使えず、日本語の文に合う英語論文の根拠を見落としやすくなります。"
+                "Ollama を起動するか、使わない場合は「設定」タブで埋め込みモデルを空にしてください。"
+            )
             issues.append(
                 DiagnosticIssue(
                     level=level,
                     code="ollama_unreachable",
-                    message=(
-                        f"Ollama（{settings.ollama_base_url}）に接続できません。"
-                        "Ollama が起動しているか確認してください。"
-                    ),
+                    message=(f"Ollama（{settings.ollama_base_url}）に接続できません。{effect}"),
                 )
             )
 

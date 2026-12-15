@@ -5,9 +5,16 @@ import httpx
 
 from app.config import Settings
 from app.db.sqlite_store import ChunkHit, PaperMeta, SqliteStore
-from app.schemas import Claim
-from app.services.embeddings import OllamaEmbedder, VectorIndex
-from app.services.retriever import Retriever, fuse
+from app.schemas import Claim, Evidence
+from app.services import embeddings
+from app.services.embeddings import (
+    QWEN3_QUERY_PREFIX,
+    OllamaEmbedder,
+    VectorIndex,
+    backfill_in_background,
+    query_prefix,
+)
+from app.services.retriever import Retriever, cap_evidence, fuse
 
 PDF = {"Content-Type": "application/pdf"}
 
@@ -135,3 +142,39 @@ def test_added_source_is_embedded_before_response(client):
     r = client.post("/api/sources/pdf?filename=c.pdf", content=pdf.tobytes(), headers=PDF)
     assert r.status_code == 200
     assert store.embedding_counts() == (1, 1)
+
+
+def test_background_backfill_recovers_when_ollama_comes_back(monkeypatch):
+    monkeypatch.setattr(embeddings, "RETRY_SECONDS", 0)
+    store = store_with_papers()
+    index = VectorIndex(store, FakeEmbedder(fail=True))
+
+    async def run():
+        task = asyncio.create_task(backfill_in_background(index))
+        while len(index.embedder.calls) < 3:
+            await asyncio.sleep(0)
+        assert not index.ready and not task.done()
+        index.embedder.fail = False
+        await asyncio.wait_for(task, 5)
+
+    asyncio.run(run())
+    assert index.ready and store.embedding_counts() == (2, 2)
+
+
+def test_query_prefix_fits_the_model_unless_set(monkeypatch):
+    for name in ("EMBEDDING_MODEL", "EMBEDDING_QUERY_PREFIX"):
+        monkeypatch.delenv(name, raising=False)
+    assert query_prefix(Settings()) == QWEN3_QUERY_PREFIX  # default model
+    assert query_prefix(Settings(embedding_model="bge-m3")) == ""
+    assert query_prefix(Settings(embedding_query_prefix="")) == ""
+
+
+def test_evidence_cap_takes_turns_between_citations_and_web():
+    def ev(name, key=None, source="local"):
+        return Evidence(source=source, title=name, snippet="s", citation_key=key)
+
+    items = [ev(f"a{i}", "a") for i in range(5)] + [ev(f"b{i}", "b") for i in range(5)]
+    items += [ev("other0", "c"), ev("other1")] + [ev(f"w{i}", source="web") for i in range(5)]
+    kept = [e.title for e in cap_evidence(items, ["a", "b"], 7)]
+    assert kept == ["a0", "a1", "b0", "b1", "other0", "other1", "w0"]
+    assert cap_evidence(items, ["a", "b"], 50) == items

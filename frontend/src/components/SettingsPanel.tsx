@@ -295,7 +295,7 @@ export function SettingsPanel({ onSaved }: Props) {
         )}
         {form.search_provider === "tavily" && secret("tavily_api_key")}
         {form.search_provider === "semantic_scholar" && secret("semantic_scholar_api_key")}
-        {text("embedding_model", "埋め込みモデル（Ollama。空なら全文検索のみ）", {
+        {text("embedding_model", "埋め込みモデル（Ollama。空にすると、日本語の文に合う英語論文を見落としやすい）", {
           placeholder: "例: qwen3-embedding:0.6b",
           list: "ollama-models",
           hint: "言い換えた文や、日本語の文から英語の論文も探せるようになります。変えるとベクトルを作り直します。",

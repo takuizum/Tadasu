@@ -181,6 +181,10 @@ def _model_tag(provider: str, model: str | None, llm: StructuredLLM | None) -> s
     return f"custom:{getattr(llm, 'model', type(llm).__name__)}"
 
 
+# The nearest sentences matter most; a page pasted without blank lines is one huge paragraph
+MAX_CONTEXT_CHARS = 2000
+
+
 def preceding_context(claim: Claim, paragraph: str | None) -> str | None:
     """Text before the claim in its paragraph: what words like "this method" refer to."""
     if not paragraph:
@@ -188,7 +192,8 @@ def preceding_context(claim: Claim, paragraph: str | None) -> str | None:
     start = claim.start
     if paragraph[start : start + len(claim.text)] != claim.text:  # manual span: offset differs
         start = paragraph.find(claim.text)
-    return paragraph[:start].strip() or None if start >= 0 else paragraph
+    text = paragraph[:start] if start >= 0 else paragraph
+    return text[-MAX_CONTEXT_CHARS:].strip() or None
 
 
 def build_cache_key(model_tag: str, prompt: str) -> str:

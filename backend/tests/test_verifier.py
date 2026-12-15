@@ -3,6 +3,7 @@ import asyncio
 from app.config import Settings
 from app.db.sqlite_store import SqliteStore
 from app.schemas import Claim, Evidence
+from app.services import verifier as verifier_module
 from app.services.verifier import VerdictOutput, Verifier, build_prompt, clean_suggestion
 
 CLAIM = Claim(
@@ -227,3 +228,10 @@ def test_probability_is_clamped_to_status_and_none_when_unverified():
     assert prob("partially_supported", 1.0) == 0.59  # never shown as "おおむね確か"
     assert prob("unverified", 0.5) is None
     assert run(Verifier(Settings(), FakeLLM()), evidence=[]).probability is None
+
+
+def test_context_keeps_the_nearest_text_of_a_huge_paragraph():
+    before = "遠い文。" * 1000 + "直前の文。"
+    c = Claim(id="c", segment_hash="h", start=len(before), end=len(before) + 4, text="主張だ。")
+    context = verifier_module.preceding_context(c, before + c.text)
+    assert len(context) <= verifier_module.MAX_CONTEXT_CHARS and context.endswith("直前の文。")

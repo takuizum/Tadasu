@@ -21,10 +21,12 @@ class Settings(BaseSettings):
     paperpile_bib_url: str | None = None
     # Watch PAPERPILE_DIR / PAPERPILE_BIB in the background and auto-index changes
     paperpile_auto_sync: bool = False
-    # Vector search: embeddings via Ollama. Unset model → full-text search only.
+    # Vector search: embeddings via Ollama. Empty model → full-text search only, which finds
+    # few English passages for Japanese text (22 of 36 in eval/README.md; 36 with vectors).
     embedding_provider: Literal["none", "ollama"] = "ollama"
-    embedding_model: str | None = None
-    embedding_query_prefix: str = ""
+    embedding_model: str | None = "qwen3-embedding:0.6b"
+    # None → chosen to fit the model (services/embeddings.py); "" → no prefix
+    embedding_query_prefix: str | None = None
     embedding_document_prefix: str = ""
     # Vector hits less similar than this (cosine, -1..1) are dropped as unrelated.
     # 0.4 measured with qwen3-embedding:0.6b + query instruction on ~700-char chunks:
@@ -54,11 +56,16 @@ class Settings(BaseSettings):
     strict_llm_model: str | None = None
     anthropic_api_key: str | None = None
     ollama_base_url: str = "http://localhost:11434"
+    # Context window (tokens) for prompt and answer. Larger uses more memory.
+    ollama_num_ctx: int = 16384
     llm_timeout_seconds: float = 120.0
 
     # Pipeline tuning
     max_concurrent_claims: int = 4
     evidence_per_source: int = 5
+    # Cap on all evidence for one claim, so that several citations plus web results still
+    # fit ollama_num_ctx (a Japanese passage is about 750 tokens)
+    max_evidence: int = 12
 
     cors_origins: list[str] = ["http://localhost:5173"]
     # Host names the server answers to. Anything else is refused, so a web page cannot reach

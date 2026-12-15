@@ -28,14 +28,11 @@ from app.schemas import (
     SettingsInfo,
     SettingsUpdate,
 )
+from app.services.embeddings import QWEN3_QUERY_PREFIX
 from app.services.env_file import update_env_file
 
 router = APIRouter(prefix="/api/settings")
 
-# Retrieval with qwen3-embedding is better with this in front of the query (see .env.example)
-QWEN3_QUERY_PREFIX = (
-    "Instruct: Given a claim from a paper, retrieve passages that support or refute it\nQuery: "
-)
 _PATHS = {"paperpile_dir": "PDF フォルダ", "paperpile_bib": "BibTeX ファイル"}
 _URLS = {"paperpile_bib_url": "BibTeX の URL", "ollama_base_url": "Ollama の URL"}
 
@@ -110,7 +107,7 @@ def _with_embedding_defaults(values: dict[str, str], current: Settings) -> dict[
     if "EMBEDDING_QUERY_PREFIX" in os.environ:
         return values
     wants = values["embedding_model"].startswith("qwen3-embedding")
-    if wants and not current.embedding_query_prefix:
+    if wants and current.embedding_query_prefix == "":
         return {**values, "embedding_query_prefix": QWEN3_QUERY_PREFIX}
     if not wants and current.embedding_query_prefix == QWEN3_QUERY_PREFIX:
         return {**values, "embedding_query_prefix": ""}

@@ -1,7 +1,7 @@
 """Thin structured-output LLM clients.
 
 Every call returns an instance of a Pydantic model, so callers never parse free text:
-- Anthropic: a single forced tool call whose `input_schema` is the model's JSON Schema.
+- Anthropic: structured outputs (`output_config.format`) with the model's JSON Schema.
 - Ollama: `/api/chat` with `format` set to the JSON Schema.
 Keep output models flat (Literal instead of Enum, no nested models) so the schema has no
 `$defs`/`$ref`, which small local models handle poorly.
@@ -20,8 +20,6 @@ from app.config import Settings
 
 T = TypeVar("T", bound=BaseModel)
 
-_TOOL_NAME = "submit"
-
 
 class LLMError(RuntimeError):
     pass
@@ -31,12 +29,18 @@ class MissingAPIKeyError(LLMError):
     pass
 
 
+class RefusalError(LLMError):
+    pass
+
+
 class StructuredLLM(Protocol):
     async def generate(self, system: str, prompt: str, output: type[T]) -> T: ...
 
 
 class AnthropicLLM:
-    def __init__(self, model: str, client: AsyncAnthropic, max_tokens: int = 2048) -> None:
+    # max_tokens also covers the model's thinking, which newer models always do: a small cap
+    # would cut the answer off. It is a ceiling, not a cost: only used tokens are billed.
+    def __init__(self, model: str, client: AsyncAnthropic, max_tokens: int = 16000) -> None:
         self.model = model
         self.client = client
         self.max_tokens = max_tokens
@@ -53,20 +57,20 @@ class AnthropicLLM:
                 }
             ],
             messages=[{"role": "user", "content": prompt}],
-            tools=[
-                {
-                    "name": _TOOL_NAME,
-                    "description": "Submit the final answer.",
-                    "input_schema": output.model_json_schema(),
-                    "cache_control": {"type": "ephemeral"},
-                }
-            ],
-            tool_choice={"type": "tool", "name": _TOOL_NAME},
+            # Not a forced tool call: Opus 5.5 / Sonnet 5.5 and later answer that with a 400.
+            # transform_schema moves limits the API does not accept (min/max) to descriptions.
+            output_config={
+                "format": {"type": "json_schema", "schema": anthropic.transform_schema(output)}
+            },
         )
-        for block in msg.content:
-            if block.type == "tool_use" and block.name == _TOOL_NAME:
-                return output.model_validate(block.input)
-        raise LLMError(f"no tool_use in response (stop_reason={msg.stop_reason})")
+        if msg.stop_reason == "refusal":
+            raise RefusalError("the model declined to answer")
+        if msg.stop_reason == "max_tokens":
+            raise LLMError("answer cut off at max_tokens")
+        text = next((b.text for b in msg.content if b.type == "text"), None)
+        if text is None:
+            raise LLMError(f"no text in response (stop_reason={msg.stop_reason})")
+        return output.model_validate_json(text)
 
 
 class MissingKeyLLM:
@@ -84,9 +88,12 @@ class MissingKeyLLM:
 
 
 class OllamaLLM:
-    def __init__(self, model: str, client: httpx.AsyncClient) -> None:
+    def __init__(self, model: str, client: httpx.AsyncClient, num_ctx: int = 16384) -> None:
         self.model = model
         self.client = client
+        # Ollama's default (4096 tokens) rejects about 4 Japanese passages. Always the same
+        # value: Ollama reloads the model whenever it changes.
+        self.num_ctx = num_ctx
 
     async def generate(self, system: str, prompt: str, output: type[T]) -> T:
         r = await self.client.post(
@@ -100,7 +107,7 @@ class OllamaLLM:
                 ],
                 "format": output.model_json_schema(),
                 "stream": False,
-                "options": {"temperature": 0},
+                "options": {"temperature": 0, "num_ctx": self.num_ctx},
             },
         )
         r.raise_for_status()
@@ -153,10 +160,17 @@ def describe_llm_error(
         if code == 404 or "not found" in detail.lower():
             cmd = f"ollama pull {model}" if model else "ollama list"
             return f"Ollama にモデル「{model or label}」が見つかりません（`{cmd}` を実行するかモデル名を確認してください）。"
+        if "context size" in detail or "context length" in detail:
+            return (
+                f"LLM（{label}）に渡す文章と根拠が長すぎます。"
+                ".env の OLLAMA_NUM_CTX を増やすか、EVIDENCE_PER_SOURCE を減らしてください。"
+            )
         suffix = f": {detail}" if detail else "。"
         return f"Ollama リクエストエラー（HTTP {code}）{suffix}"
     if isinstance(exc, httpx.HTTPError):
         return f"LLM（{label}）との通信中にエラーが発生しました（{type(exc).__name__}）。"
+    if isinstance(exc, RefusalError):
+        return f"LLM（{label}）がこの文の判定を断りました。別のモデルなら判定できることがあります。"
     if isinstance(exc, (ValidationError, LLMError)):
         return f"LLM（{label}）から有効な構造化出力を受け取れませんでした。対応モデルか確認してください。"
     return f"LLM照合に失敗しました: {exc}"
@@ -179,5 +193,5 @@ def make_llm(
         client = httpx.AsyncClient(
             base_url=settings.ollama_base_url, timeout=settings.llm_timeout_seconds
         )
-        return OllamaLLM(model, client)
+        return OllamaLLM(model, client, settings.ollama_num_ctx)
     raise ValueError(f"unknown LLM provider: {provider}")
