@@ -49,6 +49,9 @@ class Settings(BaseSettings):
     evidence_per_source: int = 5
 
     cors_origins: list[str] = ["http://localhost:5173"]
+    # Host names the server answers to. Anything else is refused, so a web page cannot reach
+    # the API through DNS rebinding (a domain re-pointed at 127.0.0.1) and read the papers.
+    allowed_hosts: list[str] = ["localhost", "127.0.0.1", "::1"]
 
 
 @lru_cache

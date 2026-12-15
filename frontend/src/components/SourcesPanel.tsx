@@ -1,6 +1,7 @@
 import { type FormEvent, useCallback, useEffect, useState } from "react";
 import { addUrlSource, deleteSource, listSources, uploadPdfSource } from "../lib/api";
 import type { SourceInfo } from "../types/factcheck";
+import { safeHref } from "../lib/safeUrl";
 
 interface Props {
   /** Called after sources change, so the document can be re-checked with them. */
@@ -113,8 +114,8 @@ export function SourcesPanel({ onChanged }: Props) {
               <span>{s.kind === "web" ? "🌐" : "📄"}</span>
               <div className="min-w-0 flex-1">
                 <div className="truncate font-medium" title={s.title}>
-                  {s.url ? (
-                    <a href={s.url} target="_blank" rel="noreferrer" className="underline">
+                  {safeHref(s.url) ? (
+                    <a href={safeHref(s.url)} target="_blank" rel="noreferrer" className="underline">
                       {s.title}
                     </a>
                   ) : (

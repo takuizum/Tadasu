@@ -14,6 +14,7 @@ def client(tmp_path, monkeypatch):
     get_settings.cache_clear()
     from app.main import app
 
-    with TestClient(app) as c:
+    # A local host name, as the browser sends it (other hosts are refused)
+    with TestClient(app, base_url="http://localhost:8000") as c:
         yield c
     get_settings.cache_clear()

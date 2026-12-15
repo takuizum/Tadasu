@@ -32,6 +32,8 @@ npm run typecheck    # tsc（Lint はこれのみ。ESLint 未導入）
 npm run build
 ```
 
+利用者向けの起動はリポジトリ直下の `./tadasu`（= `backend/` で `uv run tadasu`、`app/cli.py`）。画面のソースが `frontend/dist` より新しければビルドし、FastAPI が `frontend/dist` を `/` に配信するので1プロセス・1ポートで動く（`main.FRONTEND_DIST`、API より後にマウント）。
+
 `.claude/launch.json` に `backend` / `frontend` の起動設定がある。設定は `.env.example` を参照（`backend/.env` かリポジトリ直下 `.env` を読む）。
 
 ## アーキテクチャ（1回の検証の流れ）
@@ -66,6 +68,8 @@ npm run build
 - **テストは実 LLM を呼ばない**: `conftest.py` で `STRICT_LLM_MODEL=""` にしている。verifier のテストは `FakeLLM` を、クライアントのテストは `MockTransport` を使う（Anthropic SDK は `httpx` ではなく `httpx2` を使うので、そちらの `MockTransport` が必要）。FakeLLM に渡す辞書が `VerdictOutput` の検証に落ちると例外経路に入り、別の理由でテストが通ってしまうため、`status` も併せて確認する。
 - **曖昧なら対応付けない**: `PaperLibrary.match` は候補が一意に決まらなければ `None` を返す。誤った引用キーが付くと、verifier が別の論文を「著者が引用した文献」として信頼してしまうため、取りこぼしより誤対応のほうが害が大きい。
 - **プロバイダ切替は `config.py` 経由**: 検索プロバイダ・LLM・APIキーは `Settings` から読む。サービス層にハードコードしない。
+- **API はローカルの自分のブラウザ専用**: ログインがないので、`main.local_only` で Host が `ALLOWED_HOSTS`（localhost / 127.0.0.1 / ::1）以外を拒否し（DNS リバインディング対策）、Origin 付きの更新系リクエストは自ページか `CORS_ORIGINS` からのものだけ通す。JSON 以外の本文を受ける API（PDF アップロード）は Content-Type を必ず検査する（text/plain などはプリフライトなしで他サイトから送れる）。`./tadasu` は 127.0.0.1 固定で、`--host` は意図的に用意していない。テストの TestClient は `base_url="http://localhost:8000"` にしている。
+- **外部由来の URL はそのままリンクにしない**: 根拠や資料の URL は `lib/safeUrl.ts` の `safeHref` を通し、http(s) だけをリンクにする。
 - **ローカル完結**: 論文本文とインデックスはローカル SQLite のみ。外部に出るのは検索クエリと LLM 呼び出しだけ。
 
 ## 技術スタック

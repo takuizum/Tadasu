@@ -15,6 +15,9 @@ dependencies = [
     "trafilatura>=2.4.0",
 ]
 
+[project.scripts]
+tadasu = "app.cli:main"
+
 [dependency-groups]
 dev = [
     "pytest>=8",

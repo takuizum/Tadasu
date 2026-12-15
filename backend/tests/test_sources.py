@@ -8,6 +8,8 @@ import pytest
 
 from app.services.sources import SourceError, fetch_url, pdf_to_source
 
+PDF = {"Content-Type": "application/pdf"}
+
 ARTICLE = """<html><head><title>沸点の解説 | 理科ノート</title></head><body>
 <nav>ホーム | 一覧 | お問い合わせ</nav>
 <article><h1>水の沸点</h1>
@@ -117,7 +119,7 @@ def test_add_url_errors_are_reported(client):
 
 def test_upload_pdf_list_and_delete(client):
     data = pdf_bytes("Uploaded evidence about boiling points.")
-    r = client.post("/api/sources/pdf?filename=My%20notes.pdf", content=data)
+    r = client.post("/api/sources/pdf?filename=My%20notes.pdf", content=data, headers=PDF)
     assert r.status_code == 200, r.text
     src = r.json()
     assert (src["kind"], src["title"], src["url"]) == ("pdf", "My notes", None)
@@ -125,7 +127,10 @@ def test_upload_pdf_list_and_delete(client):
     assert len(stored) == 1
 
     # same file again → same entry, not a duplicate
-    assert client.post("/api/sources/pdf?filename=x.pdf", content=data).json()["id"] == src["id"]
+    assert (
+        client.post("/api/sources/pdf?filename=x.pdf", content=data, headers=PDF).json()["id"]
+        == src["id"]
+    )
 
     assert client.delete(f"/api/sources/{src['id']}").status_code == 204
     assert client.get("/api/sources").json() == [] and not stored[0].exists()
@@ -133,7 +138,10 @@ def test_upload_pdf_list_and_delete(client):
 
 
 def test_upload_rejects_non_pdf(client):
-    assert client.post("/api/sources/pdf?filename=a.pdf", content=b"hello").status_code == 422
+    assert (
+        client.post("/api/sources/pdf?filename=a.pdf", content=b"hello", headers=PDF).status_code
+        == 422
+    )
 
 
 def test_paperpile_papers_cannot_be_deleted_via_api(client):

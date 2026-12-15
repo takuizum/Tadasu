@@ -1,0 +1,3 @@
+#!/bin/sh
+# Start Tadasu from the repository root: ./tadasu  (options: --port N, --no-browser, --rebuild)
+cd "$(dirname "$0")/backend" && exec uv run tadasu "$@"

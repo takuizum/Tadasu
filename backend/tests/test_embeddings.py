@@ -9,6 +9,8 @@ from app.schemas import Claim
 from app.services.embeddings import OllamaEmbedder, VectorIndex
 from app.services.retriever import Retriever, fuse
 
+PDF = {"Content-Type": "application/pdf"}
+
 # Each axis is a "topic"; a text's vector counts the topic words it contains.
 TOPICS = [
     ("boil", "沸騰", "沸点"),
@@ -130,6 +132,6 @@ def test_added_source_is_embedded_before_response(client):
     client.app.state.vectors = VectorIndex(store, FakeEmbedder())
     pdf = __import__("pymupdf").open()
     pdf.new_page().insert_text((50, 72), "Coffee notes for testing.", fontsize=11)
-    r = client.post("/api/sources/pdf?filename=c.pdf", content=pdf.tobytes())
+    r = client.post("/api/sources/pdf?filename=c.pdf", content=pdf.tobytes(), headers=PDF)
     assert r.status_code == 200
     assert store.embedding_counts() == (1, 1)

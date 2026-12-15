@@ -1,6 +1,7 @@
 import { formatProbability, styleOf } from "../lib/confidence";
 import { PRIORITY_LABEL, STATUS_LABEL } from "../lib/labels";
 import type { PlacedResult } from "../types/factcheck";
+import { safeHref } from "../lib/safeUrl";
 
 interface Props {
   results: PlacedResult[];
@@ -111,8 +112,8 @@ function ResultList({
                     <li key={i} className="border-l-2 border-slate-200 pl-2">
                       <div className="font-medium">
                         {ev.source === "local" ? "📄 " : "🌐 "}
-                        {ev.url ? (
-                          <a href={ev.url} target="_blank" rel="noreferrer" className="underline">
+                        {safeHref(ev.url) ? (
+                          <a href={safeHref(ev.url)} target="_blank" rel="noreferrer" className="underline">
                             {ev.title}
                           </a>
                         ) : (

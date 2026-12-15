@@ -87,6 +87,11 @@ async def add_url(body: AddUrlRequest, request: Request) -> SourceInfo:
 
 @router.post("/pdf", response_model=SourceInfo)
 async def upload_pdf(request: Request, filename: str = Query(...)) -> SourceInfo:
+    # Not a CORS-safelisted type, so a cross-site page cannot send this without a preflight
+    if request.headers.get("content-type", "").split(";")[0].strip() != "application/pdf":
+        raise HTTPException(
+            status_code=415, detail="Content-Type は application/pdf にしてください。"
+        )
     data = await request.body()
     if len(data) > MAX_BYTES:
         raise HTTPException(status_code=413, detail="ファイルが大きすぎます。")

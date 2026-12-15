@@ -14,11 +14,13 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 import httpx
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.db.sqlite_store import SqliteStore
@@ -76,6 +78,40 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+_SAFE_METHODS = {"GET", "HEAD", "OPTIONS"}
+
+
+def _hostname(host_header: str) -> str:
+    """'localhost:8000' → 'localhost', '[::1]:8000' → '::1'."""
+    if host_header.startswith("["):
+        return host_header[1 : host_header.find("]")]
+    return host_header.rsplit(":", 1)[0] if host_header.count(":") == 1 else host_header
+
+
+@app.middleware("http")
+async def local_only(request: Request, call_next):
+    """The API has no login: only the user's own browser on this machine may use it.
+
+    - Host must be a local name (blocks DNS rebinding).
+    - A state-changing request sent by a browser must come from this app's own page or a
+      configured dev origin. Other web pages the user visits can send "simple" POSTs
+      without a CORS preflight (e.g. a PDF upload), and this stops them.
+    """
+    settings = get_settings()
+    host = request.headers.get("host", "")
+    if _hostname(host) not in settings.allowed_hosts:
+        return JSONResponse({"detail": "許可されていないホストです。"}, status_code=403)
+    origin = request.headers.get("origin")
+    if request.method not in _SAFE_METHODS and origin is not None:
+        own = {f"http://{host}", *settings.cors_origins}
+        if origin not in own:
+            return JSONResponse(
+                {"detail": "他のサイトからの操作は受け付けません。"}, status_code=403
+            )
+    return await call_next(request)
+
+
 app.include_router(sources_router)
 
 
@@ -117,3 +153,12 @@ async def stream_check(job_id: str) -> StreamingResponse:
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# ---- built frontend ---------------------------------------------------------------------
+# `uv run tadasu` builds frontend/dist and serves it from here, so the whole app is one
+# process on one port. Mounted last: /api routes take precedence. In development the Vite
+# dev server (:5173) is used instead and this mount is simply unused.
+FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if (FRONTEND_DIST / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
