@@ -324,6 +324,15 @@ class Verifier:
                     strict_verdict = await self._call_or_cached(self.llm, self.strict_tag, prompt)
                 except Exception as e:
                     log.warning("Strict LLM escalation failed for %s: %s", claim.id, e)
+                    # Keep the first-stage verdict, but say that it was not double-checked
+                    msg = describe_llm_error(
+                        e,
+                        self.settings.strict_llm_provider,
+                        self.settings.strict_llm_model,
+                        self.settings.ollama_base_url,
+                        self.settings.llm_timeout_seconds,
+                    )
+                    yield light_res.model_copy(update={"error": msg})
                     return
                 yield self._to_result(claim, evidence, strict_verdict)
                 return

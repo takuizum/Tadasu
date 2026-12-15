@@ -224,7 +224,7 @@ async def sync_paperpile(request: Request) -> PaperpileStatus:
     if not (settings.paperpile_dir or settings.paperpile_bib or settings.paperpile_bib_url):
         raise HTTPException(
             status_code=422,
-            detail="PAPERPILE_DIR または PAPERPILE_BIB（PAPERPILE_BIB_URL）が設定されていません。",
+            detail="「設定」タブで PDF フォルダか BibTeX を指定してください。",
         )
     if settings.paperpile_dir and not settings.paperpile_dir.is_dir():
         raise HTTPException(

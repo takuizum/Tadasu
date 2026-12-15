@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { formatProbability, styleOf } from "../lib/confidence";
 import { PRIORITY_LABEL, STATUS_LABEL } from "../lib/labels";
 import type { PlacedResult } from "../types/factcheck";
@@ -5,8 +6,8 @@ import { safeHref } from "../lib/safeUrl";
 
 interface Props {
   results: PlacedResult[];
-  /** Warning when LLM verification is unconfigured or failing (otherwise hidden when showAll=false) */
-  llmNotice?: string | null;
+  /** Problems that keep claims from being checked (NoticeBanner) */
+  banner: ReactNode;
   activeId: string | null;
   /** true: also list claims judged likely (not highlighted in the editor) */
   showAll: boolean;
@@ -17,15 +18,11 @@ interface Props {
 }
 
 export function InspectorPane(props: Props) {
-  const { results, llmNotice, activeId, showAll, onShowAllChange, onSelect, onApply, onApprove } =
+  const { results, banner, activeId, showAll, onShowAllChange, onSelect, onApply, onApprove } =
     props;
   return (
     <div className="space-y-3 p-3">
-      {llmNotice && (
-        <div className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900">
-          ⚠ {llmNotice}
-        </div>
-      )}
+      {banner}
       <label className="flex items-center gap-1 text-xs text-slate-600">
         <input type="checkbox" checked={showAll} onChange={(e) => onShowAllChange(e.target.checked)} />
         確からしい文も表示する（通常は「不確か」「疑わしい」と手動検証の文だけ）

@@ -25,15 +25,12 @@ from fastapi.staticfiles import StaticFiles
 from app.config import get_settings
 from app.db.sqlite_store import SqliteStore
 from app.routes_papers import router as papers_router
-from app.routes_papers import watch_paperpile
+from app.routes_settings import router as settings_router
 from app.routes_sources import router as sources_router
+from app.runtime import start_services, stop_background
 from app.schemas import CheckJob, CheckRequest, SystemDiagnostics
 from app.services.diagnostics import collect_diagnostics
-from app.services.embeddings import backfill_in_background, make_vector_index
 from app.services.pipeline import Pipeline
-from app.services.reranker import FastEmbedReranker, make_reranker
-from app.services.retriever import Retriever
-from app.services.verifier import Verifier
 
 log = logging.getLogger(__name__)
 
@@ -46,49 +43,18 @@ MAX_PENDING_JOBS = 32
 async def lifespan(app: FastAPI):
     settings = get_settings()
     store = SqliteStore(settings.db_path)
-    app.state.settings = settings
     app.state.store = store
     app.state.http = httpx.AsyncClient(timeout=30)  # web sources, BibTeX URL, web search
-    vectors = make_vector_index(store, settings)
-    app.state.vectors = vectors
     app.state.paperpile_sync_lock = asyncio.Lock()
     app.state.paperpile_last_synced_at = None
     app.state.paperpile_last_sync = None
-    reranker = make_reranker(settings)
-    app.state.pipeline = Pipeline(
-        Retriever(store, settings, vectors, reranker, app.state.http),
-        Verifier(settings, store=store),
-        settings.max_concurrent_claims,
-    )
-    # Embed chunks indexed without vectors (new model, CLI run without Ollama, ...) in the
-    # background; until done, retrieval uses full text plus whatever vectors exist.
-    # A Paperpile sync adds its own embedding task here.
-    background: set[asyncio.Task[None]] = set()
-    app.state.background = background
-    if vectors:
-        background.add(asyncio.create_task(backfill_in_background(vectors)))
-    # Load (and on first run, download) the reranker now rather than on the first check
-    if reranker:
-        background.add(asyncio.create_task(_warm_up_reranker(reranker)))
-    if settings.paperpile_auto_sync and (
-        settings.paperpile_dir or settings.paperpile_bib or settings.paperpile_bib_url
-    ):
-        background.add(asyncio.create_task(watch_paperpile(app.state, asyncio.Event())))
+    app.state.settings_lock = asyncio.Lock()
+    app.state.settings = app.state.reranker = None
+    start_services(app.state, settings)
     yield
-    for task in background:
-        task.cancel()
-    await asyncio.gather(*background, return_exceptions=True)
+    await stop_background(app.state)
     await app.state.http.aclose()
     store.close()
-
-
-async def _warm_up_reranker(reranker: FastEmbedReranker) -> None:
-    try:
-        await reranker.warm_up()
-    except asyncio.CancelledError:
-        raise
-    except Exception as e:
-        log.warning("reranker could not be loaded (evidence not filtered): %s", e)
 
 
 app = FastAPI(title="Tadasu", lifespan=lifespan)
@@ -134,6 +100,7 @@ async def local_only(request: Request, call_next):
 
 app.include_router(sources_router)
 app.include_router(papers_router)
+app.include_router(settings_router)
 
 
 @app.get("/api/health")

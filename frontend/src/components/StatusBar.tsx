@@ -10,11 +10,26 @@ interface Props {
   probabilities: (number | null)[];
   /** Number of sentences marked OK */
   approved: number;
+  /** Model in use, or null when no LLM is configured (undefined while unknown) */
+  llmLabel: string | null | undefined;
+  /** Number of problems listed above the results */
+  problems: number;
+  onShowProblems(): void;
   scope: Scope;
   onScopeChange(scope: Scope): void;
 }
 
-export function StatusBar({ status, error, probabilities, approved, scope, onScopeChange }: Props) {
+export function StatusBar({
+  status,
+  error,
+  probabilities,
+  approved,
+  llmLabel,
+  problems,
+  onShowProblems,
+  scope,
+  onScopeChange,
+}: Props) {
   const counts = new Map<number | null, number>();
   for (const p of probabilities) {
     const level = levelOf(p);
@@ -40,7 +55,17 @@ export function StatusBar({ status, error, probabilities, approved, scope, onSco
         ))}
         <span className="rounded bg-slate-200 px-1.5 py-0.5">確認済み {approved}</span>
       </span>
-      <label className="ml-auto flex items-center gap-1">
+      {problems > 0 && (
+        <button type="button" onClick={onShowProblems} className="text-amber-700 underline">
+          ⚠ 要対応 {problems}
+        </button>
+      )}
+      {llmLabel !== undefined && (
+        <span className="min-w-0 truncate" title={llmLabel ?? undefined}>
+          LLM: {llmLabel ?? "未設定"}
+        </span>
+      )}
+      <label className="ml-auto shrink-0 flex items-center gap-1">
         <input
           type="checkbox"
           checked={scope === "cursor"}

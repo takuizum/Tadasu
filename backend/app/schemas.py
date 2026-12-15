@@ -7,7 +7,7 @@ JSON Schemas handed to LLMs for structured output.
 from enum import StrEnum
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class VerificationStatus(StrEnum):
@@ -145,3 +145,71 @@ class SystemDiagnostics(BaseModel):
     local_sources_count: int
     search_provider: str
     issues: list[DiagnosticIssue] = Field(default_factory=list)
+
+
+# ---- settings tab -----------------------------------------------------------------------
+
+LLMProvider = Literal["anthropic", "ollama"]
+SearchProvider = Literal["none", "tavily", "semantic_scholar"]
+
+
+class EditableSettings(BaseModel):
+    """Current values of the settings that can be edited in the app (no secrets)."""
+
+    strict_llm_provider: LLMProvider
+    strict_llm_model: str | None
+    light_llm_provider: LLMProvider
+    light_llm_model: str | None
+    ollama_base_url: str
+    llm_timeout_seconds: float
+    paperpile_dir: str | None
+    paperpile_bib: str | None
+    paperpile_auto_sync: bool
+    search_provider: SearchProvider
+    embedding_model: str | None
+    reranker_model: str | None
+
+
+class SecretsSet(BaseModel):
+    """Whether each secret has a value. The values themselves are never sent to the page."""
+
+    anthropic_api_key: bool
+    tavily_api_key: bool
+    semantic_scholar_api_key: bool
+    paperpile_bib_url: bool  # the URL contains an access token
+
+
+class SettingsInfo(BaseModel):
+    values: EditableSettings
+    secrets_set: SecretsSet
+    # Fields fixed by environment variables: editing .env would have no effect
+    overridden: list[str]
+    env_path: str
+
+
+class SettingsUpdate(BaseModel):
+    """Fields to change. A field left out keeps its value; null or "" clears it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    strict_llm_provider: LLMProvider = "anthropic"
+    strict_llm_model: str | None = None
+    light_llm_provider: LLMProvider = "ollama"
+    light_llm_model: str | None = None
+    ollama_base_url: str | None = None
+    llm_timeout_seconds: float = Field(default=120, ge=5, le=3600)
+    paperpile_dir: str | None = None
+    paperpile_bib: str | None = None
+    paperpile_auto_sync: bool = False
+    search_provider: SearchProvider = "none"
+    embedding_model: str | None = None
+    reranker_model: str | None = None
+    anthropic_api_key: str | None = None
+    tavily_api_key: str | None = None
+    semantic_scholar_api_key: str | None = None
+    paperpile_bib_url: str | None = None
+
+
+class OllamaModels(BaseModel):
+    reachable: bool
+    models: list[str] = Field(default_factory=list)

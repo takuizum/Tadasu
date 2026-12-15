@@ -127,7 +127,7 @@ export function SourcesPanel({ onChanged }: Props) {
             )}
             {!paperpile.configured && (
               <div className="text-slate-400">
-                .env に PAPERPILE_DIR または PAPERPILE_BIB（PAPERPILE_BIB_URL）を設定すると画面から同期できます。
+                「設定」タブで PDF フォルダか BibTeX を指定すると、ここから同期できます。
               </div>
             )}
             {paperpile.last_synced_at && paperpile.last_sync && (

@@ -6,6 +6,9 @@ from app.config import get_settings
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
+    # Away from the developer's .env: the settings API writes to it
+    (tmp_path / "backend").mkdir()
+    monkeypatch.chdir(tmp_path / "backend")
     monkeypatch.setenv("DB_PATH", str(tmp_path / "test.sqlite3"))
     monkeypatch.setenv("SOURCES_DIR", str(tmp_path / "sources"))
     monkeypatch.setenv("SEARCH_PROVIDER", "none")

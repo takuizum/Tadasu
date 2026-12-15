@@ -52,6 +52,8 @@ npm run build
 
 **ユーザー追加資料**（`routes_sources.py` + `services/sources.py`）: 「資料」タブから URL 追加・PDF アップロード・削除ができる。どれも Paperpile の論文と同じ `papers` テーブルに入り、`kind` 列で区別する（`paperpile` / `pdf` / `web`）。Web ページは trafilatura で本文だけ抽出し（文字コードは自動判定させるため bytes のまま渡す）、ページ番号のない資料のチャンクは `page=0`。アップロード PDF は内容の SHA-256 をファイル名にして `SOURCES_DIR` に保存するので、同じファイルの再アップロードは同じ行を更新する。資料が変わるとフロントは `recheckAll` でキャッシュを捨てて全文を再検証する。API から削除できるのは `pdf` / `web` だけで、Paperpile の論文はインデクサが管理する。
 
+**設定画面と診断**（`routes_settings.py` + `services/env_file.py` + `runtime.py`）: `PUT /api/settings` は変更された項目だけを `.env` に書き（コメント・未知のキーは保持）、`get_settings.cache_clear()` のあと `runtime.start_services` でパイプラインと裏の処理を作り直す。起動時も同じ関数を使う。`app.state.settings` などを起動時に取り出して持ち続けると、変更が反映されない。書き込み先は優先される方の `.env`（直下があれば直下）。Paperpile の同期中は 409 を返す。`GET /api/diagnostics` は設定の不備（LLM 未設定、キーなし、Ollama 停止・モデルなし、資料なし）を返し、フロントは検証が終わるたびに取り直す。`lib/notices.ts` がこれと `VerificationResult.error`（LLM の失敗。根拠なしとは区別する）をまとめて警告にする。文言の一致で判定しない。
+
 **リランカー**（`services/reranker.py`）: fastembed（ONNX Runtime、CPU）のクロスエンコーダで主張と根拠の関連度（ロジットを sigmoid で 0〜1）を出す。モデルは初回に Hugging Face から `RERANKER_CACHE_DIR`（`data/models`）へ取得し、サーバー起動時に裏で読み込む（`warm_up`）。評価は `backend/eval/`（`cases.jsonl` の正解付き例文と `run.py`、結果は `eval/README.md`）。
 
 **埋め込み**（`services/embeddings.py`）: `VectorIndex` が埋め込みモデルとストアをつなぐ。`chunks_vec` の次元はモデルで決まるため起動時には作らず、`prepare` が1回埋め込んで次元を調べてから `configure_vec` で作る。モデル名と次元は `meta` テーブルに保存し、変わったらテーブルを作り直す。`ready`（保存済みベクトルのモデル＝設定中のモデル）のときだけ検索に使う。`backfill` はベクトルのない区画を埋めるだけの冪等な処理で、サーバー起動時（バックグラウンド）、インデクサ実行後、資料追加時（応答前）に呼ばれる。同時実行はロックで1本にする。
@@ -72,10 +74,13 @@ npm run build
 - **ホバーカードは textContent だけで作る**: 理由・根拠・タイトルは LLM や Web ページ由来なので、`claimTooltip.ts` で innerHTML を使わない。Tailwind のクラス名は文字列の加工で作らず、ソース中にそのまま書く（加工して作ったクラス名は生成されない）。
 - **LLM 出力スキーマはフラットに、全フィールド必須に**: `VerdictOutput` は `$defs` を生まないよう Enum ではなく `Literal` を使い、デフォルト値を持たせない。小型モデル（qwen3:4b で確認）は任意フィールドを黙って省略し、修正案が一切返らなくなる。
 - **LLM が勝手な引用を足す前提で扱う**: 小型モデルは `[@1]` `[@key]` のような存在しない引用を付けがち。修正案をエディタに適用する前に必ず `clean_suggestion` を通す。
-- **テストは実 LLM を呼ばない**: `conftest.py` で `STRICT_LLM_MODEL=""` にしている。verifier のテストは `FakeLLM` を、クライアントのテストは `MockTransport` を使う（Anthropic SDK は `httpx` ではなく `httpx2` を使うので、そちらの `MockTransport` が必要）。FakeLLM に渡す辞書が `VerdictOutput` の検証に落ちると例外経路に入り、別の理由でテストが通ってしまうため、`status` も併せて確認する。
+- **テストは実 LLM を呼ばない**: `conftest.py` で `STRICT_LLM_MODEL=""` にしている。設定 API が開発者の `.env` を書き換えないよう、`client` は作業フォルダも一時フォルダに移す。verifier のテストは `FakeLLM` を、クライアントのテストは `MockTransport` を使う（Anthropic SDK は `httpx` ではなく `httpx2` を使うので、そちらの `MockTransport` が必要）。FakeLLM に渡す辞書が `VerdictOutput` の検証に落ちると例外経路に入り、別の理由でテストが通ってしまうため、`status` も併せて確認する。
 - **曖昧なら対応付けない**: `PaperLibrary.match` は候補が一意に決まらなければ `None` を返す。誤った引用キーが付くと、verifier が別の論文を「著者が引用した文献」として信頼してしまうため、取りこぼしより誤対応のほうが害が大きい。
 - **プロバイダ切替は `config.py` 経由**: 検索プロバイダ・LLM・APIキーは `Settings` から読む。サービス層にハードコードしない。
 - **API はローカルの自分のブラウザ専用**: ログインがないので、`main.local_only` で Host が `ALLOWED_HOSTS`（localhost / 127.0.0.1 / ::1）以外を拒否し（DNS リバインディング対策）、Origin 付きの更新系リクエストは自ページか `CORS_ORIGINS` からのものだけ通す。JSON 以外の本文を受ける API（PDF アップロード）は Content-Type を必ず検査する（text/plain などはプリフライトなしで他サイトから送れる）。`./tadasu` は 127.0.0.1 固定で、`--host` は意図的に用意していない。テストの TestClient は `base_url="http://localhost:8000"` にしている。
+- **秘密の値は API から返さない**: APIキーと `PAPERPILE_BIB_URL`（URL にトークンを含む）は `SecretsSet` で設定済みかどうかだけを返し、エラー文にも値を入れない。画面から変えられる項目は `SettingsUpdate` に並べたものだけで、`ALLOWED_HOSTS` / `CORS_ORIGINS` は加えない（加えるとアクセス制限を画面から外せてしまう）。
+- **`.env` に書く値は読み戻して確かめる**: `updated_text` は書く前に python-dotenv で読み直し、値が変わるなら保存しない（`${...}` は引用符の中でも展開されるので拒否する）。改行を含む値を通すと別の設定を書き込める。
+- **Anthropic のキーがなければ送信前に止める**: `api_key=None` で SDK を作ると、SDK がこのマシンの別の認証情報を探し、設定が壊れていると起動時に例外になる。`MissingKeyLLM` を使う。
 - **外部由来の URL はそのままリンクにしない**: 根拠や資料の URL は `lib/safeUrl.ts` の `safeHref` を通し、http(s) だけをリンクにする。例外は自分の API が組み立てる `pdf_url` だけ。
 - **ローカル完結**: 論文本文とインデックスはローカル SQLite のみ。外部に出るのは検索クエリと LLM 呼び出しだけ。
 

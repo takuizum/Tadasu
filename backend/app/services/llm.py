@@ -27,6 +27,10 @@ class LLMError(RuntimeError):
     pass
 
 
+class MissingAPIKeyError(LLMError):
+    pass
+
+
 class StructuredLLM(Protocol):
     async def generate(self, system: str, prompt: str, output: type[T]) -> T: ...
 
@@ -65,6 +69,20 @@ class AnthropicLLM:
         raise LLMError(f"no tool_use in response (stop_reason={msg.stop_reason})")
 
 
+class MissingKeyLLM:
+    """Stands in for Anthropic when no key is set, so nothing is sent and the app still starts.
+
+    Given no key, the SDK would look for other credentials on the machine (which the user
+    did not choose for this app) and may raise while the server is starting.
+    """
+
+    def __init__(self, model: str) -> None:
+        self.model = model
+
+    async def generate(self, system: str, prompt: str, output: type[T]) -> T:
+        raise MissingAPIKeyError("no Anthropic API key")
+
+
 class OllamaLLM:
     def __init__(self, model: str, client: httpx.AsyncClient) -> None:
         self.model = model
@@ -99,17 +117,19 @@ def describe_llm_error(
     """Turn raw SDK / HTTP / validation errors into actionable Japanese messages for the UI."""
     label = f"{provider}/{model}" if model else provider
 
+    if isinstance(exc, MissingAPIKeyError):
+        return "Anthropic APIキーが設定されていません（「設定」タブで入力してください）。"
     if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
-        return "Anthropic APIキーが無効または権限がありません（.env の ANTHROPIC_API_KEY を確認してください）。"
+        return "Anthropic APIキーが無効または権限がありません（「設定」タブで確認してください）。"
     if isinstance(exc, anthropic.NotFoundError):
-        return f"Anthropic のモデル「{model or label}」が見つかりません（.env のモデル名を確認してください）。"
+        return f"Anthropic のモデル「{model or label}」が見つかりません（「設定」タブでモデル名を確認してください）。"
     if isinstance(exc, anthropic.RateLimitError):
         return "Anthropic API のレート制限または利用上限に達しました。しばらく待ってから再試行してください。"
     if isinstance(exc, (anthropic.APITimeoutError, httpx.TimeoutException, TimeoutError)):
         extra = f"（{exc}）" if str(exc) else ""
         return (
             f"LLM（{label}）の応答がタイムアウトしました（上限 {int(timeout_seconds)} 秒）{extra}。"
-            "ローカルCPU実行で時間がかかっている場合は LLM_TIMEOUT_SECONDS を延ばすか、"
+            "ローカルCPU実行で時間がかかっている場合は、「設定」タブでタイムアウトを延ばすか、"
             "軽量モデル・クラウドAPIへの切替を検討してください。"
         )
     if isinstance(exc, anthropic.APIConnectionError):
@@ -117,8 +137,6 @@ def describe_llm_error(
     if isinstance(exc, anthropic.APIStatusError):
         return f"Anthropic API エラーが発生しました（HTTP {exc.status_code}）。"
     if isinstance(exc, anthropic.AnthropicError):
-        if "api_key" in str(exc).lower():
-            return "Anthropic APIキーが設定されていません（.env に ANTHROPIC_API_KEY を設定してください）。"
         return f"Anthropic クライアントエラー: {exc}"
 
     if isinstance(exc, httpx.ConnectError):
@@ -150,8 +168,10 @@ def make_llm(
     if not model:
         return None
     if provider == "anthropic":
+        if not settings.anthropic_api_key:
+            return MissingKeyLLM(model)
         client = AsyncAnthropic(
-            api_key=settings.anthropic_api_key,  # None → SDK reads ANTHROPIC_API_KEY
+            api_key=settings.anthropic_api_key,
             timeout=settings.llm_timeout_seconds,
         )
         return AnthropicLLM(model, client)

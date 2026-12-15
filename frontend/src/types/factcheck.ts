@@ -55,6 +55,8 @@ export interface VerificationResult {
   probability: number | null;
   evidence: Evidence[];
   suggestion: string | null;
+  /** Set when checking failed (LLM or connection problem), as opposed to "no evidence" */
+  error: string | null;
 }
 
 // ---- frontend-only ----------------------------------------------------------------------
@@ -113,4 +115,65 @@ export interface CitationCandidate {
   title: string;
   authors: string | null;
   year: number | null;
+}
+
+// ---- system diagnostics (backend: schemas.SystemDiagnostics) ----------------------------
+
+export interface DiagnosticIssue {
+  level: "error" | "warning";
+  code: string;
+  message: string;
+}
+
+export interface SystemDiagnostics {
+  llm_configured: boolean;
+  llm_label: string | null;
+  has_any_sources: boolean;
+  local_sources_count: number;
+  search_provider: string;
+  issues: DiagnosticIssue[];
+}
+
+// ---- settings tab (backend: schemas.SettingsInfo / SettingsUpdate) ----------------------
+
+export type LLMProvider = "anthropic" | "ollama";
+export type SearchProvider = "none" | "tavily" | "semantic_scholar";
+
+export interface EditableSettings {
+  strict_llm_provider: LLMProvider;
+  strict_llm_model: string | null;
+  light_llm_provider: LLMProvider;
+  light_llm_model: string | null;
+  ollama_base_url: string;
+  llm_timeout_seconds: number;
+  paperpile_dir: string | null;
+  paperpile_bib: string | null;
+  paperpile_auto_sync: boolean;
+  search_provider: SearchProvider;
+  embedding_model: string | null;
+  reranker_model: string | null;
+}
+
+/** Whether each secret has a value; the backend never sends the values */
+export interface SecretsSet {
+  anthropic_api_key: boolean;
+  tavily_api_key: boolean;
+  semantic_scholar_api_key: boolean;
+  paperpile_bib_url: boolean;
+}
+
+export interface SettingsInfo {
+  values: EditableSettings;
+  secrets_set: SecretsSet;
+  /** Fields fixed by environment variables */
+  overridden: string[];
+  env_path: string;
+}
+
+/** Only changed fields are sent; "" clears a value */
+export type SettingsUpdate = Partial<EditableSettings> & { [K in keyof SecretsSet]?: string };
+
+export interface OllamaModels {
+  reachable: boolean;
+  models: string[];
 }

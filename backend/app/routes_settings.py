@@ -1,0 +1,172 @@
+"""API behind the settings tab: edits the .env file and applies it without a restart.
+
+    GET /api/settings                → SettingsInfo (never contains API keys, only whether set)
+    PUT /api/settings  (SettingsUpdate: only the changed fields) → SettingsInfo
+    GET /api/settings/ollama-models  → OllamaModels
+
+Only the fields of `SettingsUpdate` can be changed here. Access control settings
+(ALLOWED_HOSTS, CORS_ORIGINS) and storage paths are left out on purpose.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+from urllib.parse import urlparse
+
+import httpx
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import ValidationError
+
+from app.config import Settings, get_settings
+from app.runtime import start_services, stop_background
+from app.schemas import (
+    EditableSettings,
+    OllamaModels,
+    SecretsSet,
+    SettingsInfo,
+    SettingsUpdate,
+)
+from app.services.env_file import update_env_file
+
+router = APIRouter(prefix="/api/settings")
+
+# Retrieval with qwen3-embedding is better with this in front of the query (see .env.example)
+QWEN3_QUERY_PREFIX = (
+    "Instruct: Given a claim from a paper, retrieve passages that support or refute it\nQuery: "
+)
+_PATHS = {"paperpile_dir": "PDF フォルダ", "paperpile_bib": "BibTeX ファイル"}
+_URLS = {"paperpile_bib_url": "BibTeX の URL", "ollama_base_url": "Ollama の URL"}
+
+
+def env_path() -> Path:
+    """The file to edit: the one that wins when both exist (later entries override)."""
+    files = [Path(p) for p in Settings.model_config["env_file"]]  # type: ignore[union-attr]
+    return next((p for p in reversed(files) if p.is_file()), files[-1])
+
+
+def _overridden() -> list[str]:
+    """Fields set as real environment variables, which beat anything written to .env."""
+    env = {k.lower() for k in os.environ}
+    return [f for f in SettingsUpdate.model_fields if f in env]
+
+
+def _info(settings: Settings) -> SettingsInfo:
+    return SettingsInfo(
+        values=EditableSettings(
+            **{
+                f: str(v) if isinstance(v := getattr(settings, f), Path) else v
+                for f in EditableSettings.model_fields
+            }
+        ),
+        secrets_set=SecretsSet(**{f: bool(getattr(settings, f)) for f in SecretsSet.model_fields}),
+        overridden=_overridden(),
+        env_path=str(env_path().resolve()),
+    )
+
+
+def _bad(detail: str) -> HTTPException:
+    return HTTPException(status_code=422, detail=detail)
+
+
+def _clean(update: SettingsUpdate) -> dict[str, str]:
+    """Changed fields as .env text. Raises 422 with a message for the user."""
+    values: dict[str, str] = {}
+    for field in (f for f in SettingsUpdate.model_fields if f in update.model_fields_set):
+        v = getattr(update, field)
+        if isinstance(v, bool):
+            values[field] = str(v).lower()
+            continue
+        text = "" if v is None else str(v).strip()
+        if any(ord(c) < 32 or ord(c) == 127 for c in text):
+            raise _bad("改行などの制御文字は入力できません。")
+        if text and field in _PATHS:
+            path = Path(text).expanduser()
+            found = path.is_dir() if field == "paperpile_dir" else path.is_file()
+            if not found:
+                raise _bad(f"{_PATHS[field]}が見つかりません: {text}")
+            text = str(path.absolute())
+        if text and field in _URLS:
+            try:
+                url = urlparse(text)
+                ok = url.scheme in ("http", "https") and bool(url.hostname)
+            except ValueError:
+                ok = False
+            if not ok:  # the URL itself may be a secret: do not repeat it
+                raise _bad(f"{_URLS[field]}は http:// か https:// で始まる形で入力してください。")
+        values[field] = text
+    if not values.get("ollama_base_url", "x"):
+        values["ollama_base_url"] = Settings.model_fields["ollama_base_url"].default
+    return values
+
+
+def _with_embedding_defaults(values: dict[str, str], current: Settings) -> dict[str, str]:
+    """Settings the page does not show but that must fit the chosen embedding model."""
+    if "embedding_model" not in values:
+        return values
+    if values["embedding_model"] and current.embedding_provider == "none":
+        values = {**values, "embedding_provider": "ollama"}
+    if "EMBEDDING_QUERY_PREFIX" in os.environ:
+        return values
+    wants = values["embedding_model"].startswith("qwen3-embedding")
+    if wants and not current.embedding_query_prefix:
+        return {**values, "embedding_query_prefix": QWEN3_QUERY_PREFIX}
+    if not wants and current.embedding_query_prefix == QWEN3_QUERY_PREFIX:
+        return {**values, "embedding_query_prefix": ""}
+    return values
+
+
+@router.get("", response_model=SettingsInfo)
+async def read_settings(request: Request) -> SettingsInfo:
+    return _info(request.app.state.settings)
+
+
+@router.put("", response_model=SettingsInfo)
+async def update_settings(body: SettingsUpdate, request: Request) -> SettingsInfo:
+    state = request.app.state
+    values = await asyncio.to_thread(_clean, body)
+    if locked := sorted(set(values) & set(_overridden())):
+        names = "、".join(f.upper() for f in locked)
+        raise _bad(f"環境変数で指定されているため、画面からは変更できません: {names}")
+    async with state.settings_lock:
+        if not values:
+            return _info(state.settings)
+        if state.paperpile_sync_lock.locked():
+            raise HTTPException(
+                status_code=409,
+                detail="Paperpile の同期中です。終わってからもう一度保存してください。",
+            )
+        values = _with_embedding_defaults(values, state.settings)
+        try:
+            Settings(**values)
+        except ValidationError as e:
+            names = "、".join(str(err["loc"][0]).upper() for err in e.errors())
+            raise _bad(f"値が正しくありません: {names}") from None
+        try:
+            await asyncio.to_thread(
+                update_env_file, env_path(), {k.upper(): v for k, v in values.items()}
+            )
+        except ValueError as e:
+            raise _bad(str(e)) from None
+        except OSError as e:
+            raise HTTPException(
+                status_code=500, detail=f".env に書き込めませんでした（{e.strerror}）。"
+            ) from e
+        get_settings.cache_clear()
+        await stop_background(state)
+        start_services(state, get_settings())
+        return _info(state.settings)
+
+
+@router.get("/ollama-models", response_model=OllamaModels)
+async def ollama_models(request: Request) -> OllamaModels:
+    """Models installed in the configured Ollama, for the model pickers."""
+    base = request.app.state.settings.ollama_base_url.rstrip("/")
+    try:
+        r = await request.app.state.http.get(f"{base}/api/tags", timeout=3)
+        r.raise_for_status()
+        names = sorted(str(m["name"]) for m in r.json()["models"])
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError):
+        return OllamaModels(reachable=False)
+    return OllamaModels(reachable=True, models=names)

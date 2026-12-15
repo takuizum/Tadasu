@@ -7,8 +7,6 @@ nothing is configured" for "no factual errors found".
 
 from __future__ import annotations
 
-import os
-
 import httpx
 
 from app.config import Settings
@@ -33,9 +31,7 @@ def _llm_label(settings: Settings) -> str | None:
 
 
 def _model_installed(target: str, installed: set[str]) -> bool:
-    if target in installed or f"{target}:latest" in installed:
-        return True
-    return False
+    return target in installed or f"{target}:latest" in installed
 
 
 async def collect_diagnostics(
@@ -57,7 +53,7 @@ async def collect_diagnostics(
                 level="warning",
                 code="llm_unconfigured",
                 message=(
-                    "LLM照合モデルが設定されていません（.env の STRICT_LLM_MODEL）。"
+                    "LLM照合モデルが設定されていません。「設定」タブで選んでください。"
                     "現在は根拠の検索のみ行われ、すべての文が「未評価」になります。"
                 ),
             )
@@ -66,14 +62,14 @@ async def collect_diagnostics(
     uses_anthropic = (
         bool(settings.strict_llm_model) and settings.strict_llm_provider == "anthropic"
     ) or (bool(settings.light_llm_model) and settings.light_llm_provider == "anthropic")
-    if uses_anthropic and not (settings.anthropic_api_key or os.environ.get("ANTHROPIC_API_KEY")):
+    if uses_anthropic and not settings.anthropic_api_key:
         issues.append(
             DiagnosticIssue(
                 level="error",
                 code="anthropic_key_missing",
                 message=(
-                    "Anthropic モデルが指定されていますが ANTHROPIC_API_KEY が未設定です。"
-                    ".env に ANTHROPIC_API_KEY を設定してください。"
+                    "Anthropic のモデルが選ばれていますが、APIキーが未設定です。"
+                    "「設定」タブで入力してください。"
                 ),
             )
         )
@@ -108,7 +104,7 @@ async def collect_diagnostics(
                             code="ollama_model_missing",
                             message=(
                                 f"Ollama に照合モデル「{m}」がインストールされていません。"
-                                f"`ollama pull {m}` を実行するか .env のモデル名を確認してください。"
+                                f"`ollama pull {m}` を実行するか、「設定」タブで別のモデルを選んでください。"
                             ),
                         )
                     )
@@ -123,7 +119,7 @@ async def collect_diagnostics(
                         ),
                     )
                 )
-        except httpx.HTTPError:
+        except (httpx.HTTPError, httpx.InvalidURL, ValueError):
             level = "error" if ollama_llms else "warning"
             issues.append(
                 DiagnosticIssue(
@@ -141,7 +137,7 @@ async def collect_diagnostics(
             DiagnosticIssue(
                 level="error",
                 code="tavily_key_missing",
-                message="Web検索（SEARCH_PROVIDER=tavily）が指定されていますが TAVILY_API_KEY が未設定です。",
+                message="Web検索に Tavily が選ばれていますが、APIキーが未設定です。「設定」タブで入力してください。",
             )
         )
 

@@ -1,4 +1,12 @@
-import type { CitationCandidate, PaperpileStatus, SourceInfo } from "../types/factcheck";
+import type {
+  CitationCandidate,
+  OllamaModels,
+  PaperpileStatus,
+  SettingsInfo,
+  SettingsUpdate,
+  SourceInfo,
+  SystemDiagnostics,
+} from "../types/factcheck";
 
 /** fetch that throws with the backend's `detail` message on non-2xx responses. */
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
@@ -13,6 +21,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     try {
       const body = await res.json();
       if (typeof body.detail === "string") detail = body.detail;
+      // FastAPI's own validation errors are a list of English messages
+      else if (Array.isArray(body.detail)) detail = "入力内容が正しくありません。";
     } catch {
       // non-JSON error body: keep the status text
     }
@@ -46,3 +56,16 @@ export const syncPaperpile = () =>
   request<PaperpileStatus>("/api/papers/sync", { method: "POST" });
 
 export const listCitations = () => request<CitationCandidate[]>("/api/papers/citations");
+
+export const getDiagnostics = () => request<SystemDiagnostics>("/api/diagnostics");
+
+export const getSettings = () => request<SettingsInfo>("/api/settings");
+
+export const updateSettings = (changes: SettingsUpdate) =>
+  request<SettingsInfo>("/api/settings", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(changes),
+  });
+
+export const getOllamaModels = () => request<OllamaModels>("/api/settings/ollama-models");
