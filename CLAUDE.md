@@ -34,6 +34,8 @@ npm run build
 
 利用者向けの起動はリポジトリ直下の `./tadasu`（= `backend/` で `uv run tadasu`、`app/cli.py`）。画面のソースが `frontend/dist` より新しければビルドし、FastAPI が `frontend/dist` を `/` に配信するので1プロセス・1ポートで動く（`main.FRONTEND_DIST`、API より後にマウント）。
 
+配布用は `./scripts/build_release.sh`（`release/` に wheel・`constraints.txt`・`install.sh` を作る。公開はしない）。保存先は `app/paths.py` の `home_dir()` が決める: リポジトリから動かすと `backend/`、インストール版は `~/Library/Application Support/Tadasu`、`TADASU_HOME` があればそこ。CLI がそこへ `chdir` するので、`.env` と `data/` は相対パスのまま書く。リポジトリ内のファイル（`frontend/`、`eval/` など）に実行時に頼ると、インストール版で壊れる（あるかどうかは `IS_CHECKOUT`）。`tadasu --import-from` は `app/importer.py`。
+
 `.claude/launch.json` に `backend` / `frontend` の起動設定がある。設定は `.env.example` を参照（`backend/.env` かリポジトリ直下 `.env` を読む）。
 
 ## アーキテクチャ（1回の検証の流れ）
@@ -98,6 +100,8 @@ npm run build
 - **`.env` に書く値は読み戻して確かめる**: `updated_text` は書く前に python-dotenv で読み直し、値が変わるなら保存しない（`${...}` は引用符の中でも展開されるので拒否する）。改行を含む値を通すと別の設定を書き込める。
 - **Anthropic / Gemini のキーがなければ送信前に止める**: `api_key=None` で SDK を作ると、SDK がこのマシンの別の認証情報を探し、設定が壊れていると起動時に例外になる。`MissingKeyLLM` を使う。
 - **外部由来の URL はそのままリンクにしない**: 根拠や資料の URL は `lib/safeUrl.ts` の `safeHref` を通し、http(s) だけをリンクにする。例外は自分の API が組み立てる `pdf_url` だけ。
+- **取り込みは元のフォルダを変えず、上書きもしない**（`importer.py`）: アップロード PDF の `papers.path` は必ずコピー先に書き換える（元を指したままだと、資料の削除で元のファイルが消える）。
+- **ライセンスは AGPL-3.0-or-later**: 依存を足すときは AGPL と両立するか確かめる。画面に同梱する部品の表示は、ビルド時に `licenses.txt` に自動で出る。
 - **ローカル完結**: 論文本文とインデックスはローカル SQLite のみ。外部に出るのは検索クエリと LLM 呼び出しだけ。
 
 ## 技術スタック

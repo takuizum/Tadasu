@@ -5,15 +5,15 @@ from typing import Literal
 from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from app.paths import ENV_FILES
+
 LLMProvider = Literal["anthropic", "gemini", "ollama"]
 
 
 class Settings(BaseSettings):
-    """All runtime configuration. Values come from env vars or the repo-root .env."""
+    """All runtime configuration. Values come from env vars or .env (see paths.py)."""
 
-    model_config = SettingsConfigDict(
-        env_file=(".env", "../.env"), env_file_encoding="utf-8", extra="ignore"
-    )
+    model_config = SettingsConfigDict(env_file=ENV_FILES, env_file_encoding="utf-8", extra="ignore")
 
     # Local paper index
     db_path: Path = Path("data/tadasu.sqlite3")

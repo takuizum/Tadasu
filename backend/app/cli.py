@@ -1,4 +1,4 @@
-"""`uv run tadasu`: build the frontend if needed, start the server, open the browser.
+"""`tadasu`: start the server and open the browser (in a checkout, build the frontend first).
 
 One process serves both the API and the built frontend (see main.FRONTEND_DIST), so there
 is nothing else to start. Development still uses two processes (uvicorn --reload + Vite).
@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -19,8 +20,8 @@ from pathlib import Path
 
 import httpx
 
-BACKEND_DIR = Path(__file__).resolve().parents[1]
-FRONTEND_DIR = BACKEND_DIR.parent / "frontend"
+from app.paths import FRONTEND_DIR, IS_CHECKOUT, WEB_DIR, home_dir
+
 # Inputs of the frontend build: if any is newer than dist/index.html, rebuild
 BUILD_INPUTS = ["src", "index.html", "package.json", "package-lock.json", "vite.config.ts"]
 
@@ -81,15 +82,39 @@ def _open_when_ready(url: str, timeout: float = 60) -> None:
         time.sleep(0.3)
 
 
+def _import(source: Path, home: Path) -> None:
+    from app.importer import ImportFailed, import_from
+
+    try:
+        done = import_from(source, home)
+    except (ImportFailed, OSError, sqlite3.Error) as e:
+        sys.exit(f"取り込めませんでした。{e}")
+    print(f"{home} に取り込みました（元のフォルダはそのままです）。")
+    for line in done:
+        print(f"  - {line}")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="tadasu", description="Tadasu を起動します")
     parser.add_argument("--port", type=int, default=8000)
     parser.add_argument("--no-browser", action="store_true", help="ブラウザを開かない")
-    parser.add_argument("--rebuild", action="store_true", help="画面を必ずビルドし直す")
+    parser.add_argument(
+        "--import-from",
+        type=Path,
+        metavar="フォルダ",
+        help="以前のフォルダ（リポジトリ）の設定とデータをコピーして終わる",
+    )
+    if IS_CHECKOUT:
+        parser.add_argument("--rebuild", action="store_true", help="画面を必ずビルドし直す")
     args = parser.parse_args(argv)
 
-    # Same working directory as `uv run uvicorn` in backend/: .env and data/ resolve as before
-    os.chdir(BACKEND_DIR)
+    home = home_dir()
+    if args.import_from:
+        _import(args.import_from, home)
+        return
+    # .env and data/ are relative to the working directory. Private: .env holds API keys
+    home.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chdir(home)
     url = f"http://localhost:{args.port}"
 
     if _is_running(url):
@@ -98,14 +123,17 @@ def main(argv: list[str] | None = None) -> None:
             webbrowser.open(url)
         return
 
-    try:
-        build_frontend(force=args.rebuild)
-    except subprocess.CalledProcessError as e:
-        sys.exit(f"画面のビルドに失敗しました（終了コード {e.returncode}）。")
+    if IS_CHECKOUT:
+        try:
+            build_frontend(force=args.rebuild)
+        except subprocess.CalledProcessError as e:
+            sys.exit(f"画面のビルドに失敗しました（終了コード {e.returncode}）。")
+    elif not (WEB_DIR / "index.html").is_file():
+        sys.exit("画面のファイルがありません。Tadasu をインストールし直してください。")
 
     if not args.no_browser:
         threading.Thread(target=_open_when_ready, args=(url,), daemon=True).start()
-    print(f"Tadasu: {url}  （終了は Ctrl+C）", flush=True)
+    print(f"Tadasu: {url}  （終了は Ctrl+C）\n保存先: {home}", flush=True)
 
     # urllib3 (pulled in by trafilatura) warns about optional SOCKS support when a proxy is
     # set in the environment; irrelevant to a local app and confusing at startup
