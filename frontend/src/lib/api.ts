@@ -5,6 +5,7 @@ import type {
   LLMProvider,
   ModelList,
   PaperpileStatus,
+  PullStatus,
   SettingsInfo,
   SettingsUpdate,
   SourceInfo,
@@ -95,3 +96,16 @@ export const listModels = (provider: LLMProvider, changes: SettingsUpdate) =>
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ provider, changes }),
   });
+
+/** Start downloading an Ollama model; it goes on when the page is closed */
+export const startPull = (model: string) =>
+  request<PullStatus>("/api/setup/ollama/pull", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ model }),
+  });
+
+export const getPull = (model: string) =>
+  request<PullStatus>(`/api/setup/ollama/pull?model=${encodeURIComponent(model)}`);
+
+export const findPaperpileFolders = () => request<string[]>("/api/setup/paperpile-folders");

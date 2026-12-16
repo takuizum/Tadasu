@@ -57,6 +57,8 @@ npm run build
 
 **設定画面と診断**（`routes_settings.py` + `services/env_file.py` + `runtime.py`）: `PUT /api/settings` は変更された項目だけを `.env` に書き（コメント・未知のキーは保持）、`get_settings.cache_clear()` のあと `runtime.start_services` でパイプラインと裏の処理を作り直す。起動時も同じ関数を使う。`app.state.settings` などを起動時に取り出して持ち続けると、変更が反映されない。書き込み先は優先される方の `.env`（直下があれば直下）。Paperpile の同期中は 409 を返す。`GET /api/diagnostics` は設定の不備（LLM 未設定、キーなし、Ollama 停止・モデルなし、資料なし）を返し、フロントは検証が終わるたびに取り直す。`lib/notices.ts` がこれと `VerificationResult.error`（LLM の失敗。根拠なしとは区別する）をまとめて警告にする。文言の一致で判定しない。
 
+**初回の案内**（`components/SetupGuide.tsx` + `setup/`、`routes_setup.py`）: LLM が未設定で、まだ一度も閉じていないときだけ自動で出す（`lib/setup.ts`）。各段階は既存の設定・接続テスト・資料の API でその場で保存する。Ollama のモデル取得はサーバーのタスク（`state.pull_tasks`）で、設定の保存（`stop_background`）で止まらないよう分けてある。取得できるのは `_allowed` のモデルだけ。サービスごとの注意書きは `ProviderNote.tsx` に1つだけ置き、設定タブと共用する。
+
 **リランカー**（`services/reranker.py`）: fastembed（ONNX Runtime、CPU）のクロスエンコーダで主張と根拠の関連度（ロジットを sigmoid で 0〜1）を出す。モデルは初回に Hugging Face から `RERANKER_CACHE_DIR`（`data/models`）へ取得し、サーバー起動時に裏で読み込む（`warm_up`）。評価は `backend/eval/`（`cases.jsonl` の正解付き例文と `run.py`、結果は `eval/README.md`）。
 
 **二重チェック**（`services/nli.py`）: 多言語 NLI モデル（mDeBERTa、量子化 ONNX、約340MB）で、根拠の各文が主張を支持するか矛盾するかを調べる。リビジョンを固定して `RERANKER_CACHE_DIR` に取得する。しきい値はこのモデル専用なので、モデル名は設定項目にしない。読み込みに失敗したら60秒は試し直さず、`GET /api/diagnostics` が `nli_unavailable` を返す。既定で有効だが、LLM が未設定なら読み込まない（`nli_needed`。使わないモデルをダウンロードさせない）。ダウンロード中は検証を待たせず、二重チェックなしで判定して `nli_downloading` を返す（ディスクからの読み込みは待つ）。評価は `eval/nli.py`。

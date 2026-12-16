@@ -150,6 +150,17 @@ export interface SystemDiagnostics {
   issues: DiagnosticIssue[];
 }
 
+// ---- first-run guide (backend: schemas.PullStatus) ----------------------------------------
+
+/** Download of an Ollama model. Sizes in bytes, 0 until known. */
+export interface PullStatus {
+  model: string;
+  state: "none" | "running" | "done" | "failed";
+  completed: number;
+  total: number;
+  message: string | null;
+}
+
 // ---- settings tab (backend: schemas.SettingsInfo / SettingsUpdate) ----------------------
 
 export type LLMProvider = "anthropic" | "gemini" | "ollama";
