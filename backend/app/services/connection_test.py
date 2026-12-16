@@ -11,6 +11,7 @@ import httpx
 from app.config import Settings
 from app.schemas import Claim, ConnectionTestResult, Evidence
 from app.services.llm import AnthropicLLM, GeminiLLM, OllamaLLM, describe_llm_error, make_llm
+from app.services.paperpile_api import PaperpileClient, PaperpileError
 from app.services.retriever import Retriever
 from app.services.verifier import SYSTEM_PROMPT, VerdictOutput, build_prompt
 
@@ -86,3 +87,13 @@ async def check_search(settings: Settings, retriever: Retriever) -> ConnectionTe
     except (httpx.HTTPError, ValueError, KeyError, TypeError):
         return ConnectionTestResult(ok=False, message=f"{name} に接続できませんでした。")
     return ConnectionTestResult(ok=True, message=f"接続できました（検索結果 {len(found)} 件）。")
+
+
+async def check_paperpile(settings: Settings, http: httpx.AsyncClient) -> ConnectionTestResult:
+    if not settings.paperpile_api_key:
+        return ConnectionTestResult(ok=False, message="Paperpile の APIキーを入力してください。")
+    try:
+        count = await PaperpileClient(settings.paperpile_api_key, http).count()
+    except PaperpileError as e:
+        return ConnectionTestResult(ok=False, message=str(e))
+    return ConnectionTestResult(ok=True, message=f"接続できました（文献 {count} 件）。")

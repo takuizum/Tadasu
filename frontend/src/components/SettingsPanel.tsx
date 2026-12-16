@@ -10,6 +10,7 @@ import type {
   SettingsUpdate,
 } from "../types/factcheck";
 import { ModelPicker, type PickerOption } from "./ModelPicker";
+import { PaperpileKeyHint } from "./PaperpileApi";
 import { ProviderNote } from "./ProviderNote";
 
 interface Props {
@@ -48,6 +49,7 @@ const SECRET_LABEL: Record<keyof SecretsSet, string> = {
   tavily_api_key: "Tavily APIキー",
   semantic_scholar_api_key: "Semantic Scholar APIキー（任意）",
   paperpile_bib_url: "自動更新 BibTeX の URL（BibTeX ファイルが空のときに使う）",
+  paperpile_api_key: "Paperpile の APIキー",
 };
 
 /** Unsaved changes that matter for each connection test */
@@ -71,6 +73,7 @@ const TEST_FIELDS: Record<ConnectionTarget, (keyof SettingsUpdate)[]> = {
     "llm_timeout_seconds",
   ],
   search: ["search_provider", "tavily_api_key", "semantic_scholar_api_key"],
+  paperpile: ["paperpile_api_key"],
 };
 
 /** Limits match SettingsUpdate in backend/app/schemas.py */
@@ -446,6 +449,9 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
       </select>,
     );
 
+  const usesPaperpileApi =
+    edits.paperpile_api_key === undefined ? info.secrets_set.paperpile_api_key : edits.paperpile_api_key !== "";
+
   const chosen = (p: Provider) => form.strict_llm_provider === p || form.light_llm_provider === p;
   const uses = (p: Provider) =>
     (!!form.strict_llm_model && form.strict_llm_provider === p) ||
@@ -514,9 +520,23 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
       </Section>
 
       <Section title="Paperpile">
-        {text("paperpile_dir", "PDF フォルダ", { placeholder: "/Users/…/Paperpile/All Papers" })}
-        {text("paperpile_bib", "BibTeX ファイル", { placeholder: "/Users/…/paperpile.bib" })}
-        {secret("paperpile_bib_url")}
+        {secret("paperpile_api_key", <PaperpileKeyHint />)}
+        {testButton("paperpile", !usesPaperpileApi, "文献の件数だけを確かめます。")}
+        <details open={!usesPaperpileApi}>
+          <summary className="cursor-pointer text-xs text-slate-600">
+            APIキーを使わず、Google ドライブのフォルダから読み込む
+          </summary>
+          <div className="mt-2 space-y-2">
+            {usesPaperpileApi && (
+              <p className="text-xs text-amber-700">
+                APIキーがある間は、下のフォルダと BibTeX は使いません。
+              </p>
+            )}
+            {text("paperpile_dir", "PDF フォルダ", { placeholder: "/Users/…/Paperpile/All Papers" })}
+            {text("paperpile_bib", "BibTeX ファイル", { placeholder: "/Users/…/paperpile.bib" })}
+            {secret("paperpile_bib_url")}
+          </div>
+        </details>
         <label className="flex items-center gap-1.5 text-xs text-slate-700">
           <input
             type="checkbox"
@@ -524,10 +544,14 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
             onChange={(e) => set("paperpile_auto_sync", e.target.checked)}
             disabled={locked("paperpile_auto_sync")}
           />
-          フォルダや BibTeX が変わったら自動で同期する
+          {usesPaperpileApi
+            ? "1日1回、文献の一覧を自動で更新する"
+            : "フォルダや BibTeX が変わったら自動で同期する"}
         </label>
         <p className="text-xs text-slate-500">
-          自動同期を使わないときは、保存したあと「資料」タブの「今すぐ同期」を押してください。
+          {usesPaperpileApi
+            ? "保存したあと、「資料」タブの「一覧を更新」で文献の一覧を取り、根拠に使う文献を選んでください。"
+            : "自動同期を使わないときは、保存したあと「資料」タブの「今すぐ同期」を押してください。"}
         </p>
       </Section>
 

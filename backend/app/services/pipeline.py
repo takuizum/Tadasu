@@ -34,9 +34,15 @@ class Pipeline:
         async def check(claim: Claim) -> None:
             try:
                 async with sem:
+                    # The store is synchronous and locked, like the search in the retriever
+                    missing = await asyncio.to_thread(self.retriever.missing_citations, claim)
+                    if missing and len(missing) == len(claim.citation_keys):
+                        await queue.put(self.verifier.citations_not_loaded(claim))
+                        return
                     context = previous_sentence(claim, paragraphs.get(claim.segment_hash))
                     evidence = await self.retriever.retrieve(claim, context)
                     async for res in self.verifier.verify_stream(claim, evidence, context):
+                        res.missing_citations = missing
                         await queue.put(res)
             except BaseException as e:
                 await queue.put(e)

@@ -262,13 +262,17 @@ class Verifier:
         """`context`: the sentence before the claim (claim_extractor.previous_sentence)."""
         if not evidence:
             yield self._unverified(
-                claim, evidence, "根拠が見つかりませんでした。出典の追加を検討してください。"
+                claim,
+                evidence,
+                "no_evidence",
+                "根拠が見つかりませんでした。出典の追加を検討してください。",
             )
             return
         if self.llm is None and self.light_llm is None:
             yield self._unverified(
                 claim,
                 evidence,
+                "no_llm",
                 f"{len(evidence)} 件の候補根拠を取得しました（LLM照合は未設定）。",
                 0,
             )
@@ -342,7 +346,7 @@ class Verifier:
                 self.settings.ollama_base_url,
                 self.settings.llm_timeout_seconds,
             )
-            yield self._unverified(claim, evidence, msg, 0, error=msg)
+            yield self._unverified(claim, evidence, "error", msg, 0, error=msg)
             return
         result = self._to_result(claim, evidence, verdict)
         result.needs_review = await self._doubted(claim, evidence, verdict)
@@ -357,10 +361,25 @@ class Verifier:
         assert last is not None
         return last
 
+    def citations_not_loaded(self, claim: Claim) -> VerificationResult:
+        """Other papers are no substitute: the author says where the claim comes from."""
+        keys = "、".join(f"@{k}" for k in claim.citation_keys)
+        result = self._unverified(
+            claim,
+            [],
+            "citation_missing",
+            f"引用している文献（{keys}）が資料に読み込まれていないため、照合していません。"
+            "「資料」タブで読み込むか、引用キーを確かめてください。",
+            0,
+        )
+        result.missing_citations = list(claim.citation_keys)
+        return result
+
     @staticmethod
     def _unverified(
         claim: Claim,
         evidence: list[Evidence],
+        reason: Literal["no_evidence", "citation_missing", "no_llm", "error"],
         rationale: str,
         priority: int = 1,
         *,
@@ -371,6 +390,7 @@ class Verifier:
             status=VerificationStatus.UNVERIFIED,
             rewrite_priority=priority,
             rationale=rationale,
+            unverified_reason=reason,
             evidence=evidence,
             error=error,
         )
@@ -390,6 +410,7 @@ class Verifier:
             rewrite_priority=REWRITE_PRIORITY[verdict.status],
             rationale=renumber(verdict.rationale.strip(), order),
             probability=consistent_probability(verdict.status, verdict.probability),
+            unverified_reason="inconclusive" if verdict.status == "unverified" else None,
             evidence=[evidence[i] for i in order],
             used_evidence=len(used),
         )

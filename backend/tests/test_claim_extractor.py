@@ -31,6 +31,22 @@ def test_citation_keys_pandoc_and_latex():
     assert extract_citation_keys(r"Bar \citep[see][]{lee2019,kim2021}.") == ["lee2019", "kim2021"]
     assert extract_citation_keys("email me@example.com") == []
     assert extract_citation_keys("x [@1]。") == ["1"]
+    # Without brackets
+    assert extract_citation_keys("@Mori2018-abは衝突を調べた。") == ["Mori2018-ab"]
+    assert extract_citation_keys("As @lee2019 and [@kim2021] show.") == ["kim2021", "lee2019"]
+    assert extract_citation_keys("Python の @property や https://x.jp/@user1 は引用ではない") == []
+
+
+def test_a_citation_belongs_to_one_sentence():
+    def cited(text):
+        return [c.citation_keys for c in extract_claims(Segment(hash="h", text=text))]
+
+    one, two = "水は100度で沸騰するとされる", "気圧が低いと沸点は下がる"
+    assert cited(f"{one} [@a1]。{two}。") == [["a1"], []]  # the end, as recommended
+    assert cited(f"[@a1] {one}。{two}。") == [["a1"], []]  # the start
+    assert cited(f"{one}。{two}。[@b1]") == [[], ["b1"]]  # after the last period
+    assert cited(f"{one}。{two}。 \\cite{{b1}}。\n{one}。") == [[], ["b1"], []]
+    assert cited(f"{one}。[@b1] {two}。") == [[], ["b1"]]  # between two: the second
 
 
 def test_extract_claims_offsets_and_filters():

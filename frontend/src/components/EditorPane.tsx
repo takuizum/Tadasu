@@ -117,7 +117,7 @@ function buildDecorations(results: PlacedResult[], activeId: string | null): Dec
     .filter((r) => r.to > r.from)
     .map((r) => {
       // Only doubtful claims are colored; the rest stay plain but still answer hover
-      const classes = [styleOf(r.probability).editorClass, r.claim.id === activeId ? "fc-active" : ""];
+      const classes = [styleOf(r).editorClass, r.claim.id === activeId ? "fc-active" : ""];
       return Decoration.mark({
         class: classes.filter(Boolean).join(" "),
         result: r, // read back by the hover tooltip

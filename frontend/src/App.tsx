@@ -318,13 +318,14 @@ export default function App() {
                 onOpenGuide={() => setGuide(true)}
               />
             ) : (
-              <SourcesPanel onChanged={onSourcesChanged} />
+              <SourcesPanel doc={doc} onChanged={onSourcesChanged} />
             )}
           </div>
         </aside>
       </main>
       {guide && (
         <SetupGuide
+          doc={doc}
           onChanged={onSourcesChanged}
           onClose={() => {
             rememberClosed();
@@ -336,7 +337,7 @@ export default function App() {
       <StatusBar
         status={status}
         error={error}
-        probabilities={results.map((r) => r.probability)}
+        results={results}
         approved={approved.size}
         llmLabel={diagnostics?.llm_label}
         problems={notices.length}

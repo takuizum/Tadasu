@@ -97,14 +97,14 @@ def test_full_text_only_when_embedding_fails_or_vectors_not_built():
     assert not not_built.ready
 
 
-def test_cited_paper_still_comes_first_with_vectors():
+def test_only_the_cited_paper_is_searched_with_vectors():
     store = store_with_papers()
     index = VectorIndex(store, FakeEmbedder())
     asyncio.run(index.backfill())
     settings = Settings(search_provider="none", vector_min_similarity=0.0)
     c = claim("水は100度で沸騰する [@v2017]。", ["v2017"])
     evidence = asyncio.run(Retriever(store, settings, index).retrieve(c))
-    assert [e.citation_key for e in evidence] == ["v2017", "b2020"]
+    assert [e.citation_key for e in evidence] == ["v2017"]
 
 
 def test_fuse_rewards_agreement_between_rankings():

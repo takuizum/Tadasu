@@ -7,7 +7,7 @@ const result = (hash: string, start: number, end: number): VerificationResult =>
   status: "unverified",
   rewrite_priority: 0,
   rationale: "",
-  probability: null,
+  probability: null, unverified_reason: "no_evidence", missing_citations: [],
   evidence: [],
   used_evidence: 0, needs_review: false, error: null,
 });

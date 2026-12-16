@@ -22,6 +22,11 @@ _ETC_RE = re.compile(r"\betc$")
 _PANDOC_CITE_RE = re.compile(r"\[[^\]]*?@[^\]]*\]")
 _PANDOC_KEY_RE = re.compile(r"@([A-Za-z0-9_](?:[\w:.#$%&\-+?<>~/]*\w)?)")
 _LATEX_CITE_RE = re.compile(r"\\(?:[a-zA-Z]*cite[a-zA-Z]*)\*?(?:\[[^\]]*\])*\{([^}]+)\}")
+# "@smith2020 は…" without brackets. Only with a digit, so that "@property" is not a citation,
+# and ASCII, so that the key ends where Japanese text begins.
+_BARE_CITE_RE = re.compile(
+    r"(?<![\w.@/\\])@(?=[\w:.#$%&\-+?~]*\d)(\w(?:[\w:.#$%&\-+?~]*\w)?)", re.ASCII
+)
 
 MIN_CLAIM_CHARS = 10
 
@@ -32,7 +37,14 @@ def extract_citation_keys(text: str) -> list[str]:
         keys.extend(_PANDOC_KEY_RE.findall(bracket))
     for group in _LATEX_CITE_RE.findall(text):
         keys.extend(k.strip() for k in group.split(",") if k.strip())
+    keys.extend(_BARE_CITE_RE.findall(_LATEX_CITE_RE.sub(" ", _PANDOC_CITE_RE.sub(" ", text))))
     return list(dict.fromkeys(keys))
+
+
+def without_citations(text: str) -> str:
+    for pattern in (_PANDOC_CITE_RE, _LATEX_CITE_RE, _BARE_CITE_RE):
+        text = pattern.sub("", text)
+    return text.strip()
 
 
 # ---- which lines are text -----------------------------------------------------------------
@@ -148,8 +160,9 @@ def _is_checkable(sentence: str) -> bool:
     s = sentence.strip()
     if len(s) < MIN_CLAIM_CHARS or _QUESTION_RE.search(s):
         return False
-    bare = _LATEX_CITE_RE.sub("", _PANDOC_CITE_RE.sub("", s))
-    if len(re.findall(r"\w", _MARKUP_ONLY_RE.sub("", bare))) < 3:  # only math, a URL, citations
+    if (
+        len(re.findall(r"\w", _MARKUP_ONLY_RE.sub("", without_citations(s)))) < 3
+    ):  # only math, a URL, citations
         return False
     return bool(extract_citation_keys(s)) or not _ABOUT_THIS_TEXT_RE.match(s)
 
@@ -169,16 +182,27 @@ def _ends_sentence(line: str, m: re.Match[str]) -> bool:
     return True
 
 
+def _is_only_citations(text: str) -> bool:
+    return bool(extract_citation_keys(text)) and not re.search(r"\w", without_citations(text))
+
+
 def split_sentences(text: str) -> list[tuple[int, int]]:
-    """Return (start, end) spans of sentences, trimmed of surrounding whitespace."""
+    """Return (start, end) spans of sentences, trimmed of surrounding whitespace.
+
+    A citation belongs to the sentence it is in. One after the last period of a line
+    ("…した。[@key]") belongs to that last sentence; between two sentences, to the second.
+    """
     spans: list[tuple[int, int]] = []
     for line_start, line_end in _text_lines(text):
         line = text[line_start:line_end]
         ends = [m.end() for m in _SENTENCE_END_RE.finditer(line) if _ends_sentence(line, m)]
         begin = 0
+        first = len(spans)
         for end in [*ends, len(line)]:
             raw = line[begin:end]
-            if raw.strip():
+            if len(spans) > first and _is_only_citations(raw):
+                spans[-1] = (spans[-1][0], line_start + begin + len(raw.rstrip()))
+            elif raw.strip():
                 lead = len(raw) - len(raw.lstrip())
                 spans.append((line_start + begin + lead, line_start + begin + len(raw.rstrip())))
             begin = end

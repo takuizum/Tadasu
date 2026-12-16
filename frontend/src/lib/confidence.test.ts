@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { formatProbability, isFlagged, isListed, levelOf, styleOf } from "./confidence";
+import type { VerificationResult } from "../types/factcheck";
+import { formatProbability, isFlagged, isListed, kindOf, levelOf, styleOf } from "./confidence";
 
 describe("levelOf", () => {
   it("maps probabilities to four levels at 0.8 / 0.6 / 0.4", () => {
@@ -8,7 +9,14 @@ describe("levelOf", () => {
 
   it("keeps 'not judged' separate from any level", () => {
     expect(levelOf(null)).toBeNull();
-    expect(styleOf(null).label).toBe("未評価");
+    const label = (unverified_reason: VerificationResult["unverified_reason"]) =>
+      styleOf({ probability: null, unverified_reason }).label;
+    // The LLM did judge the first one
+    expect(label("inconclusive")).toBe("判断できない");
+    expect(label("no_evidence")).toBe("資料なし");
+    expect(label("citation_missing")).toBe("引用先が未読み込み");
+    expect([label("no_llm"), label("error"), label(null)]).toEqual(["未判定", "未判定", "未判定"]);
+    expect(kindOf({ probability: 0.9, unverified_reason: null })).toBe(1);
     expect(formatProbability(null)).toBe("—");
     expect(formatProbability(0.826)).toBe("83%");
   });

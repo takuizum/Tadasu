@@ -36,6 +36,7 @@ def env(client, tmp_path, monkeypatch) -> Path:
         "PAPERPILE_DIR",
         "PAPERPILE_BIB",
         "PAPERPILE_BIB_URL",
+        "PAPERPILE_API_KEY",
         "PAPERPILE_AUTO_SYNC",
         "SEARCH_PROVIDER",
         "OLLAMA_BASE_URL",
@@ -128,6 +129,7 @@ def test_secrets_are_never_returned(client, env):
         "gemini_api_key": "AIza-SECRET4",
         "tavily_api_key": "tvly-SECRET2",
         "paperpile_bib_url": "https://paperpile.com/eb/SECRET3/x.bib",
+        "paperpile_api_key": "pp-SECRET5",
     }
     r = client.put("/api/settings", json=secrets)
     assert r.status_code == 200
@@ -139,6 +141,7 @@ def test_secrets_are_never_returned(client, env):
         "tavily_api_key": True,
         "semantic_scholar_api_key": False,
         "paperpile_bib_url": True,
+        "paperpile_api_key": True,
     }
     # Other changes keep a stored key; an empty value removes it
     r = client.put("/api/settings", json={"search_provider": "tavily"})

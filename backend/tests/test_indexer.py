@@ -66,7 +66,7 @@ def test_bib_change_relinks_without_reparsing(tmp_path):
     )
 
 
-def test_cited_paper_is_ranked_first_by_retriever(tmp_path):
+def test_only_the_cited_paper_is_evidence(tmp_path):
     store, pdfs = setup(tmp_path)
     index_directory(store, pdfs, bib())
     text = "Self-attention reaches 41.0 BLEU on translation [@Vaswani2017-ab]."
@@ -79,8 +79,8 @@ def test_cited_paper_is_ranked_first_by_retriever(tmp_path):
         citation_keys=["Vaswani2017-ab"],
     )
     evidence = asyncio.run(Retriever(store, Settings(search_provider="none")).retrieve(claim))
-    # The other paper matches the wording better, but the cited one must come first
-    assert [e.citation_key for e in evidence] == ["Vaswani2017-ab", None]
+    # The other paper matches the wording better, but the claim is about the cited one
+    assert [e.citation_key for e in evidence] == ["Vaswani2017-ab"]
     assert evidence[0].pdf_url.endswith("/pdf#page=1")
 
 

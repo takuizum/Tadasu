@@ -25,7 +25,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, ParamSpec, TypeVar
+from typing import Any, Literal, ParamSpec, TypeVar
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _MAX_TERMS = 24
@@ -103,6 +103,22 @@ class ChunkHit:
     path: str = ""
 
 
+_LIBRARY_COLS = (
+    "id",
+    "citation_key",
+    "title",
+    "authors",
+    "year",
+    "url",
+    "doi",
+    "abstract",
+    "file_id",
+    "file_size",
+    "file_time",
+    "folders",
+    "added",
+    "selected",
+)
 _PAPER_COLS = "path, title, citation_key, authors, year, mtime, kind, url, doi, abstract"
 _HIT_COLS = "c.id, c.paper_id, c.page, c.text, p.title, p.citation_key, p.kind, p.url, p.path"
 
@@ -185,6 +201,28 @@ class SqliteStore:
             self.conn.execute("ALTER TABLE papers ADD COLUMN doi TEXT")
         if "abstract" not in cols:
             self.conn.execute("ALTER TABLE papers ADD COLUMN abstract TEXT")
+        # The user's Paperpile library as listed by its API. Only `selected` ones are read in
+        # full and become rows of `papers`.
+        self.conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS paperpile_library (
+                id TEXT PRIMARY KEY,
+                citation_key TEXT NOT NULL,
+                title TEXT,
+                authors TEXT,
+                year INTEGER,
+                url TEXT,
+                doi TEXT,
+                abstract TEXT,
+                file_id TEXT,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                file_time REAL NOT NULL DEFAULT 0,
+                folders TEXT NOT NULL DEFAULT '[]',
+                added REAL NOT NULL DEFAULT 0,
+                selected INTEGER NOT NULL DEFAULT 0
+            )
+            """
+        )
         self.conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
         self.conn.commit()
 
@@ -355,6 +393,17 @@ class SqliteStore:
         return paper_id
 
     @_locked
+    def delete_paperpile(self, citation_key: str, keep: str | None = None) -> int:
+        """Delete the Paperpile rows of a citation key, except the one at the path `keep`."""
+        rows = self.conn.execute(
+            "SELECT id FROM papers WHERE kind = 'paperpile' AND citation_key = ? AND path IS NOT ?",
+            (citation_key, keep),
+        ).fetchall()
+        for r in rows:
+            self.delete_paper(r["id"])
+        return len(rows)
+
+    @_locked
     def delete_paper(self, paper_id: int) -> PaperMeta | None:
         """Delete a paper and its chunks. Returns what was deleted (None if it did not exist)."""
         row = self.conn.execute(
@@ -408,6 +457,91 @@ class SqliteStore:
             """
         )
         return [CitationRow(**dict(r)) for r in rows]
+
+    # ---- library at Paperpile ---------------------------------------------------------------
+
+    @_locked
+    def save_library(self, rows: list[dict[str, Any]], complete: bool) -> list[str]:
+        """Store the list, keeping what is selected. Returns the citation keys of selected
+        references that no longer exist (only looked for when the list is complete)."""
+        cols = [c for c in _LIBRARY_COLS if c != "selected"]
+        self.conn.executemany(
+            f"INSERT INTO paperpile_library ({', '.join(cols)}) "
+            f"VALUES ({', '.join(':' + c for c in cols)}) ON CONFLICT(id) DO UPDATE SET "
+            + ", ".join(f"{c}=excluded.{c}" for c in cols if c != "id"),
+            rows,
+        )
+        gone: list[str] = []
+        if complete:
+            ids = {r["id"] for r in rows}
+            for r in self.conn.execute(
+                "SELECT id, citation_key, selected FROM paperpile_library"
+            ).fetchall():
+                if r["id"] not in ids:
+                    self.conn.execute("DELETE FROM paperpile_library WHERE id = ?", (r["id"],))
+                    if r["selected"]:
+                        gone.append(r["citation_key"])
+        self.conn.commit()
+        return gone
+
+    @_locked
+    def list_library(self, selected_only: bool = False) -> list[dict[str, Any]]:
+        """Newest first. `content`: what is indexed under the citation key, "pdf" or "abstract"."""
+        where = "WHERE l.selected = 1" if selected_only else ""
+        rows = self.conn.execute(
+            f"""
+            SELECT {", ".join("l." + c for c in _LIBRARY_COLS)},
+                CASE p.pdf WHEN 1 THEN 'pdf' WHEN 0 THEN 'abstract' END AS content
+            FROM paperpile_library l
+            LEFT JOIN (
+                SELECT citation_key, MAX(path NOT LIKE 'bib:%') AS pdf
+                FROM papers WHERE kind = 'paperpile' GROUP BY citation_key
+            ) p ON p.citation_key = l.citation_key
+            {where}
+            ORDER BY l.added DESC, l.id
+            """
+        )
+        return [dict(r) for r in rows]
+
+    @_locked
+    def library_counts(self) -> tuple[int, int]:
+        """(listed, selected)."""
+        row = self.conn.execute(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(selected), 0) AS s FROM paperpile_library"
+        ).fetchone()
+        return row["n"], row["s"]
+
+    @_locked
+    def select_in_library(self, add: list[str], remove: list[str]) -> list[str]:
+        """Returns the citation keys that are no longer selected at all."""
+        for ids, value in ((remove, 0), (add, 1)):
+            self.conn.executemany(
+                "UPDATE paperpile_library SET selected = ? WHERE id = ?", [(value, i) for i in ids]
+            )
+        self.conn.commit()
+        keys = {
+            row["citation_key"]
+            for i in remove
+            for row in self.conn.execute(
+                "SELECT citation_key FROM paperpile_library WHERE id = ?", (i,)
+            )
+        }
+        kept = {
+            r["citation_key"]
+            for r in self.conn.execute(
+                "SELECT citation_key FROM paperpile_library WHERE selected = 1"
+            )
+        }
+        return sorted(keys - kept)
+
+    @_locked
+    def get_meta(self, key: str) -> str | None:
+        return self._meta(key)
+
+    @_locked
+    def set_meta(self, key: str, value: str) -> None:
+        self.conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, value))
+        self.conn.commit()
 
     @_locked
     def paperpile_counts(self) -> PaperpileCounts:

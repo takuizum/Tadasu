@@ -23,8 +23,14 @@ IS_CHECKOUT = (BACKEND_DIR / "pyproject.toml").is_file() and (
 WEB_DIR = FRONTEND_DIR / "dist" if IS_CHECKOUT else APP_DIR / "web"
 
 # Relative to the working directory, which the CLI sets to home_dir(). Later files win. Only a
-# checkout has a second place (the repository root): elsewhere the parent folder is not ours.
-ENV_FILES = (".env", "../.env") if IS_CHECKOUT else (".env",)
+# checkout has a second place (the repository root): elsewhere, and with TADASU_HOME, the
+# parent folder is not ours and must not receive API keys.
+ENV_FILES = (".env", "../.env") if IS_CHECKOUT and not os.environ.get("TADASU_HOME") else (".env",)
+
+
+def code_version() -> str:
+    """Changes whenever the program does, so that a server still running the old one shows."""
+    return str(max(f.stat().st_mtime_ns for f in APP_DIR.rglob("*.py")))
 
 
 def user_data_dir() -> Path:
