@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Collection
 
 from app.schemas import Claim, Segment, VerificationResult
-from app.services.claim_extractor import extract_claims
+from app.services.claim_extractor import extract_claims, previous_sentence
 from app.services.retriever import Retriever
 from app.services.verifier import Verifier
 
@@ -26,18 +26,17 @@ class Pipeline:
         ]
         if not claims:
             return
-        # Paragraph given to the verifier (for a forced span, the paragraph around it)
-        context = {seg.hash: seg.context or seg.text for seg in segments}
+        # For a forced span, the paragraph around it
+        paragraphs = {seg.hash: seg.context or seg.text for seg in segments}
         sem = asyncio.Semaphore(self.max_concurrency)
         queue: asyncio.Queue[VerificationResult | BaseException | None] = asyncio.Queue()
 
         async def check(claim: Claim) -> None:
             try:
                 async with sem:
-                    evidence = await self.retriever.retrieve(claim)
-                    async for res in self.verifier.verify_stream(
-                        claim, evidence, context.get(claim.segment_hash)
-                    ):
+                    context = previous_sentence(claim, paragraphs.get(claim.segment_hash))
+                    evidence = await self.retriever.retrieve(claim, context)
+                    async for res in self.verifier.verify_stream(claim, evidence, context):
                         await queue.put(res)
             except BaseException as e:
                 await queue.put(e)

@@ -1,8 +1,10 @@
 import type { ReactNode } from "react";
 import { formatProbability, styleOf } from "../lib/confidence";
-import { PRIORITY_LABEL, STATUS_LABEL } from "../lib/labels";
+import { PRIORITY_LABEL, REVIEW_LABEL, REVIEW_NOTE, STATUS_LABEL } from "../lib/labels";
 import type { PlacedResult } from "../types/factcheck";
 import { safeHref } from "../lib/safeUrl";
+import { canSuggest } from "../lib/suggestion";
+import { SuggestionBox } from "./SuggestionBox";
 
 interface Props {
   results: PlacedResult[];
@@ -13,7 +15,7 @@ interface Props {
   showAll: boolean;
   onShowAllChange(showAll: boolean): void;
   onSelect(result: PlacedResult): void;
-  onApply(result: PlacedResult): void;
+  onApply(result: PlacedResult, suggestion: string): void;
   onApprove(result: PlacedResult): void;
 }
 
@@ -25,7 +27,7 @@ export function InspectorPane(props: Props) {
       {banner}
       <label className="flex items-center gap-1 text-xs text-slate-600">
         <input type="checkbox" checked={showAll} onChange={(e) => onShowAllChange(e.target.checked)} />
-        確からしい文も表示する（通常は「不確か」「疑わしい」と手動検証の文だけ）
+        確からしい文も表示する（通常は「不確か」「疑わしい」「要確認」と手動検証の文だけ）
       </label>
       {results.length === 0 ? (
         <p className="text-sm text-slate-500">要確認の文はありません。</p>
@@ -61,7 +63,7 @@ function ResultList({
               r.claim.id === activeId ? "border-blue-400" : "border-slate-200"
             }`}
           >
-            <div className="mb-2 flex items-center gap-2">
+            <div className="mb-2 flex flex-wrap items-center gap-2">
               <span className={`rounded px-2 py-0.5 text-xs font-medium ${status.className}`}>
                 {status.label}
               </span>
@@ -69,6 +71,11 @@ function ResultList({
                 {styleOf(r.probability).label}
                 {r.probability !== null && ` ${formatProbability(r.probability)}`}
               </span>
+              {r.needs_review && (
+                <span className="shrink-0 rounded bg-amber-50 px-2 py-0.5 text-xs font-medium text-amber-900 ring-1 ring-amber-300">
+                  {REVIEW_LABEL}
+                </span>
+              )}
               {r.manual && (
                 <span className="rounded bg-indigo-50 px-2 py-0.5 text-xs text-indigo-700">手動</span>
               )}
@@ -89,22 +96,16 @@ function ResultList({
             </div>
             <p className="mb-2 text-slate-800">{r.claim.text}</p>
             <p className="mb-2 text-xs text-slate-600">{r.rationale}</p>
+            {r.needs_review && (
+              <p className="mb-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">{REVIEW_NOTE}</p>
+            )}
 
-            {r.suggestion && (
-              <div className="mb-2 rounded border border-slate-200 text-xs">
-                <p className="bg-red-50 px-2 py-1 text-red-800 line-through">{r.claim.text}</p>
-                <p className="bg-green-50 px-2 py-1 text-green-800">{r.suggestion}</p>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onApply(r);
-                  }}
-                  className="m-1 rounded bg-blue-600 px-2 py-1 text-white hover:bg-blue-700"
-                >
-                  修正案を適用
-                </button>
-              </div>
+            {canSuggest(r) && (
+              <SuggestionBox
+                key={`${r.claim.text}\0${r.rationale}`}
+                result={r}
+                onApply={(suggestion) => onApply(r, suggestion)}
+              />
             )}
 
             {r.evidence.length > 0 && (
@@ -120,6 +121,7 @@ function ResultList({
                     return (
                       <li key={i} className="border-l-2 border-slate-200 pl-2">
                         <div className="font-medium">
+                          <span className="text-slate-400">[{i + 1}]</span>{" "}
                           {ev.source === "local" ? "📄 " : "🌐 "}
                           {primaryUrl ? (
                             <a

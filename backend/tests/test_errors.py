@@ -259,3 +259,15 @@ def test_diagnostics_api(client):
     body = client.get("/api/diagnostics").json()
     assert body["llm_configured"] is False
     assert "llm_unconfigured" in [i["code"] for i in body["issues"]]
+
+
+@pytest.mark.parametrize(
+    "flag, code", [("nli_failed", "nli_unavailable"), ("nli_downloading", "nli_downloading")]
+)
+def test_diagnostics_second_opinion_not_running(flag, code):
+    async def go():
+        async with httpx.AsyncClient() as http:
+            s = Settings(_env_file=None, embedding_model=None, nli_check=True)
+            return await collect_diagnostics(s, SqliteStore(":memory:"), http, **{flag: True})
+
+    assert codes(asyncio.run(go()))[code] == "warning"

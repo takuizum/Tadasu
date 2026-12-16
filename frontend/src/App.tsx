@@ -8,7 +8,7 @@ import { SourcesPanel } from "./components/SourcesPanel";
 import { type Scope, StatusBar } from "./components/StatusBar";
 import { approvalKey, useFactCheck } from "./hooks/useFactCheck";
 import { getDiagnostics, listCitations } from "./lib/api";
-import { isFlagged } from "./lib/confidence";
+import { isListed } from "./lib/confidence";
 import { loadDocument, saveDocument } from "./lib/documentStore";
 import { type FileHandle, openTextFile, saveTextFile } from "./lib/fileAccess";
 import { buildNotices } from "./lib/notices";
@@ -182,14 +182,13 @@ export default function App() {
 
   const visible = useMemo(() => {
     // Results are only positionally accurate for sourceDoc; cursor filtering is best effort
-    const listed = showAll ? results : results.filter((r) => r.manual || isFlagged(r.probability));
+    const listed = showAll ? results : results.filter(isListed);
     if (scope === "all") return listed;
     return listed.filter((r) => r.from <= cursor && cursor <= r.to);
   }, [results, scope, cursor, showAll]);
 
-  const onApply = (r: PlacedResult) => {
-    if (!r.suggestion) return;
-    const ok = editorRef.current?.replace(r.from, r.to, r.claim.text, r.suggestion);
+  const onApply = (r: PlacedResult, suggestion: string) => {
+    const ok = editorRef.current?.replace(r.from, r.to, r.claim.text, suggestion);
     if (!ok) alert("本文が変更されているため適用できませんでした。再検証を待ってください。");
   };
 
@@ -246,6 +245,7 @@ export default function App() {
             onCursor={onCursor}
             onManualChange={setManual}
             onApprove={approve}
+            onApply={onApply}
             onSave={onSave}
           />
           </div>

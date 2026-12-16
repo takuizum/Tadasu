@@ -1,5 +1,7 @@
+import { suggest } from "../lib/api";
 import { formatProbability, styleOf } from "../lib/confidence";
-import { STATUS_LABEL } from "../lib/labels";
+import { REVIEW_LABEL, REVIEW_NOTE, STATUS_LABEL } from "../lib/labels";
+import { canSuggest, suggestRequest } from "../lib/suggestion";
 import type { VerificationResult } from "../types/factcheck";
 
 const MAX_EVIDENCE = 2;
@@ -12,8 +14,56 @@ function el(tag: string, className: string, text?: string): HTMLElement {
   return node;
 }
 
+function button(className: string, text: string, onClick: () => void): HTMLButtonElement {
+  const node = el("button", className, text) as HTMLButtonElement;
+  node.type = "button";
+  node.addEventListener("mousedown", (e) => e.preventDefault()); // keep editor focus/selection
+  node.addEventListener("click", onClick);
+  return node;
+}
+
+/** The same as SuggestionBox.tsx, without React. The server keeps the rewrite, so making it
+ * again in the other place does not call the LLM twice. */
+function suggestionBox(r: VerificationResult, onApply: (suggestion: string) => void): HTMLElement {
+  const box = el("div", "space-y-1");
+  const ask = button(
+    "rounded border border-blue-300 px-2 py-0.5 text-blue-700 hover:bg-blue-50 disabled:opacity-50",
+    "修正案を作る",
+    async () => {
+      ask.disabled = true;
+      ask.textContent = "作成中…";
+      let message: string | null;
+      try {
+        const res = await suggest(suggestRequest(r));
+        const { suggestion } = res;
+        if (suggestion) {
+          box.replaceChildren(
+            el("p", "rounded bg-green-50 px-2 py-1 text-green-800", suggestion),
+            button("rounded bg-blue-600 px-2 py-0.5 text-white hover:bg-blue-700", "修正案を適用", () =>
+              onApply(suggestion),
+            ),
+          );
+          return;
+        }
+        message = res.message;
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      ask.disabled = false;
+      ask.textContent = "修正案を作る";
+      box.replaceChildren(ask, el("p", "text-slate-600", message ?? ""));
+    },
+  );
+  box.append(ask);
+  return box;
+}
+
 /** Hover card shown over a highlighted claim in the editor. */
-export function renderClaimTooltip(r: VerificationResult, onApprove?: () => void): HTMLElement {
+export function renderClaimTooltip(
+  r: VerificationResult,
+  onApprove?: () => void,
+  onApply?: (suggestion: string) => void,
+): HTMLElement {
   const style = styleOf(r.probability);
   const root = el(
     "div",
@@ -38,10 +88,16 @@ export function renderClaimTooltip(r: VerificationResult, onApprove?: () => void
 
   root.append(el("p", "leading-relaxed", r.rationale));
 
+  if (r.needs_review) {
+    const box = el("div", "rounded bg-amber-50 px-2 py-1 text-amber-900");
+    box.append(el("span", "font-medium", `${REVIEW_LABEL}: `), document.createTextNode(REVIEW_NOTE));
+    root.append(box);
+  }
+
   if (r.evidence.length > 0) {
     const list = el("ul", "space-y-1 border-t border-slate-100 pt-2");
-    for (const ev of r.evidence.slice(0, MAX_EVIDENCE)) {
-      list.append(el("li", "truncate text-slate-500", `${ev.source === "local" ? "📄" : "🌐"} ${ev.title}`));
+    for (const [i, ev] of r.evidence.slice(0, MAX_EVIDENCE).entries()) {
+      list.append(el("li", "truncate text-slate-500", `[${i + 1}] ${ev.source === "local" ? "📄" : "🌐"} ${ev.title}`));
     }
     if (r.evidence.length > MAX_EVIDENCE) {
       list.append(el("li", "text-slate-400", `ほか ${r.evidence.length - MAX_EVIDENCE} 件`));
@@ -49,23 +105,17 @@ export function renderClaimTooltip(r: VerificationResult, onApprove?: () => void
     root.append(list);
   }
 
-  if (r.suggestion) {
-    const box = el("div", "rounded bg-green-50 px-2 py-1 text-green-800");
-    box.append(el("span", "font-medium", "修正案: "), document.createTextNode(r.suggestion));
-    root.append(box);
-  }
+  if (onApply && canSuggest(r)) root.append(suggestionBox(r, onApply));
   if (onApprove) {
     const foot = el("div", "flex items-center justify-end gap-2 border-t border-slate-100 pt-2");
     foot.append(el("span", "mr-auto text-slate-400", "問題なければ"));
-    const ok = el(
-      "button",
-      "rounded bg-slate-700 px-2 py-0.5 text-white hover:bg-slate-900",
-      "OK（今後は検証しない）",
-    ) as HTMLButtonElement;
-    ok.type = "button";
-    ok.addEventListener("mousedown", (e) => e.preventDefault()); // keep editor focus/selection
-    ok.addEventListener("click", onApprove);
-    foot.append(ok);
+    foot.append(
+      button(
+        "rounded bg-slate-700 px-2 py-0.5 text-white hover:bg-slate-900",
+        "OK（今後は検証しない）",
+        onApprove,
+      ),
+    );
     root.append(foot);
   }
   return root;

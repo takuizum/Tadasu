@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     reranker_model: str | None = None
     reranker_min_score: float = 0.1
     reranker_cache_dir: Path = Path("data/models")
+    # Second opinion on "supported" verdicts from a local NLI model (services/nli.py), which
+    # is downloaded (about 340 MB) into reranker_cache_dir once an LLM is set up
+    nli_check: bool = True
     # Where uploaded PDFs are kept (web pages are stored only as text in the DB)
     sources_dir: Path = Path("data/sources")
 

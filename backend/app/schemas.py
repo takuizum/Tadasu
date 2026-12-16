@@ -73,9 +73,26 @@ class VerificationResult(BaseModel):
     # None when it could not be judged (unverified, no evidence, no LLM).
     probability: float | None = Field(default=None, ge=0, le=1)
     evidence: list[Evidence] = Field(default_factory=list)
-    suggestion: str | None = None
+    # The first this many items of `evidence` are the ones the verdict relies on
+    used_evidence: int = 0
+    # "supported", but the second opinion (services/nli.py) sees a contradiction. Not
+    # highlighted in the editor: it is right about most errors but also doubts correct claims.
+    needs_review: bool = False
     # Non-null when verification failed due to an operational/LLM error rather than lack of evidence
     error: str | None = None
+
+
+class SuggestRequest(BaseModel):
+    """Ask for a rewrite of a claim, with the verdict and evidence the page already has."""
+
+    text: str = Field(min_length=1)
+    rationale: str
+    evidence: list[Evidence] = Field(min_length=1)
+
+
+class SuggestResponse(BaseModel):
+    suggestion: str | None = None
+    message: str | None = None  # why there is no suggestion
 
 
 # ---- user-added sources -----------------------------------------------------------------
@@ -169,6 +186,7 @@ class EditableSettings(BaseModel):
     search_provider: SearchProvider
     embedding_model: str | None
     reranker_model: str | None
+    nli_check: bool
     # Fine tuning ("詳細設定")
     vector_min_similarity: float
     reranker_min_score: float
@@ -214,6 +232,7 @@ class SettingsUpdate(BaseModel):
     search_provider: SearchProvider = "none"
     embedding_model: str | None = None
     reranker_model: str | None = None
+    nli_check: bool = True
     vector_min_similarity: float = Field(default=0.4, ge=0, le=1)
     reranker_min_score: float = Field(default=0.1, ge=0, le=1)
     evidence_per_source: int = Field(default=5, ge=1, le=20)

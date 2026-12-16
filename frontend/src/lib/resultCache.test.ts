@@ -9,7 +9,7 @@ const result = (hash: string, start: number, end: number): VerificationResult =>
   rationale: "",
   probability: null,
   evidence: [],
-  suggestion: null, error: null,
+  used_evidence: 0, needs_review: false, error: null,
 });
 
 describe("ResultCache", () => {

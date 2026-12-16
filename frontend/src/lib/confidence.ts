@@ -1,6 +1,8 @@
+import type { PlacedResult } from "../types/factcheck";
+
 /**
  * Four display levels for "how likely is this claim true".
- * Thresholds match backend verifier.PROBABILITY_RANGE (supported ≥ 0.6, contradicted ≤ 0.4).
+ * Thresholds match backend verifier.PROBABILITY_RANGE (supported ≥ 0.6, contradicted ≤ 0.39).
  * null probability (no evidence / could not judge) is its own state, never a level:
  * showing it as ~50% would read as "coin flip" rather than "unknown".
  *
@@ -53,8 +55,18 @@ export function formatProbability(probability: number | null): string {
   return probability === null ? "—" : `${Math.round(probability * 100)}%`;
 }
 
-/** Highlighted in the editor and listed by default: 不確か / 疑わしい */
+/** Highlighted in the editor: 不確か / 疑わしい */
 export function isFlagged(probability: number | null): boolean {
   const level = levelOf(probability);
   return level === 3 || level === 4;
+}
+
+/**
+ * In the results list by default: highlighted claims, ranges the user selected, and claims
+ * the second opinion doubts (listed but not highlighted: it also doubts some correct ones).
+ */
+export function isListed(
+  r: Pick<PlacedResult, "manual" | "probability" | "needs_review">,
+): boolean {
+  return r.manual || r.needs_review || isFlagged(r.probability);
 }

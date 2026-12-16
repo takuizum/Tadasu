@@ -54,9 +54,25 @@ export interface VerificationResult {
   /** Probability (0-1) the claim is true given the evidence; null = not judged. */
   probability: number | null;
   evidence: Evidence[];
-  suggestion: string | null;
+  /** The first this many items of `evidence` are the ones the verdict relies on */
+  used_evidence: number;
+  /** "supported", but the second opinion (NLI model) sees a contradiction */
+  needs_review: boolean;
   /** Set when checking failed (LLM or connection problem), as opposed to "no evidence" */
   error: string | null;
+}
+
+/** Ask for a rewrite of a claim, with the verdict and evidence the page already has */
+export interface SuggestRequest {
+  text: string;
+  rationale: string;
+  evidence: Evidence[];
+}
+
+export interface SuggestResponse {
+  suggestion: string | null;
+  /** Why there is no suggestion */
+  message: string | null;
 }
 
 // ---- frontend-only ----------------------------------------------------------------------
@@ -152,6 +168,7 @@ export interface EditableSettings {
   search_provider: SearchProvider;
   embedding_model: string | null;
   reranker_model: string | null;
+  nli_check: boolean;
   vector_min_similarity: number;
   reranker_min_score: number;
   evidence_per_source: number;

@@ -28,7 +28,13 @@ from app.routes_papers import router as papers_router
 from app.routes_settings import router as settings_router
 from app.routes_sources import router as sources_router
 from app.runtime import start_services, stop_background
-from app.schemas import CheckJob, CheckRequest, SystemDiagnostics
+from app.schemas import (
+    CheckJob,
+    CheckRequest,
+    SuggestRequest,
+    SuggestResponse,
+    SystemDiagnostics,
+)
 from app.services.diagnostics import collect_diagnostics
 from app.services.pipeline import Pipeline
 
@@ -49,7 +55,7 @@ async def lifespan(app: FastAPI):
     app.state.paperpile_last_synced_at = None
     app.state.paperpile_last_sync = None
     app.state.settings_lock = asyncio.Lock()
-    app.state.settings = app.state.reranker = None
+    app.state.settings = app.state.reranker = app.state.nli = None
     start_services(app.state, settings)
     yield
     await stop_background(app.state)
@@ -110,8 +116,13 @@ async def health() -> dict[str, str]:
 
 @app.get("/api/diagnostics", response_model=SystemDiagnostics)
 async def diagnostics(request: Request) -> SystemDiagnostics:
+    state = request.app.state
     return await collect_diagnostics(
-        request.app.state.settings, request.app.state.store, request.app.state.http
+        state.settings,
+        state.store,
+        state.http,
+        nli_failed=state.nli is not None and state.nli.error is not None,
+        nli_downloading=state.nli is not None and state.nli.downloading,
     )
 
 
@@ -122,6 +133,11 @@ async def create_check(req: CheckRequest) -> CheckJob:
     job_id = uuid.uuid4().hex
     _jobs[job_id] = req
     return CheckJob(job_id=job_id)
+
+
+@app.post("/api/suggest", response_model=SuggestResponse)
+async def suggest(req: SuggestRequest, request: Request) -> SuggestResponse:
+    return await request.app.state.rewriter.suggest(req)
 
 
 def _sse(event: str, data: str) -> str:

@@ -1,0 +1,18 @@
+{"before": "Transformer は系列変換のためのモデルである。", "claim": "この手法は再帰も畳み込みも使わない。", "target": "dispensing with recurrence"}
+{"before": "深層学習では過学習が問題になる。Dropout はその対策として提案された。", "claim": "学習中に一部のユニットをランダムに取り除く。", "target": "randomly drop units"}
+{"before": "最適化には Adam を用いた。", "claim": "これは一次の勾配だけを必要とする。", "target": "first-order gradient"}
+{"before": "BERT は双方向の言語モデルである。", "claim": "事前学習には2つの課題が使われる。", "target": "two unsupervised tasks"}
+{"before": "BERT は双方向の言語モデルである。", "claim": "大きい方のモデルは約3億4000万のパラメータを持つ。", "target": "Total Parameters=340M"}
+{"before": "ResNet は残差接続を導入した。", "claim": "これにより 2015 年の競技会で1位となった。", "target": "1st place"}
+{"before": "GPT-3 は大規模な言語モデルである。", "claim": "その規模は従来のモデルの10倍以上である。", "target": "175 billion"}
+{"before": "信頼性の指標としてアルファ係数が広く報告される。", "claim": "しかし、この値が高くても一次元性は保証されない。", "target": "unidimensional"}
+{"before": "ラッシュモデルは項目反応理論の一つである。", "claim": "このモデルでは、すべての項目で識別力が等しいと仮定する。", "target": "same discrimination"}
+{"before": "アスピリンは古くから使われる薬である。", "claim": "その作用は酵素の不可逆的な阻害による。", "target": "irreversibly inactivates"}
+{"before": "低用量アスピリンの予防効果が高齢者で検討された。", "claim": "その結果、予防効果は認められず、出血が増えた。", "target": "major hemorrhage"}
+{"before": "BNT162b2 の臨床試験が行われた。", "claim": "2回の接種で95%の有効性が示された。", "target": "95% protection"}
+{"before": "日本の人口は転換点を迎えた。", "claim": "2008年をピークに、以後は減り続けている。", "target": "2008年の約1億2808万人"}
+{"before": "海洋は二酸化炭素を吸収する。", "claim": "その結果、表層の pH は産業革命以降に約0.1低下した。", "target": "0.1 units"}
+{"before": "スタチンは脂質異常症の治療薬である。", "claim": "この薬は律速酵素を阻害する。", "target": "rate-limiting"}
+{"before": "分散学習と集中学習が比較された。", "claim": "前者のほうが長期の保持に優れていた。", "target": "better long-term retention than massed"}
+{"before": "p 値はしばしば誤解される。", "claim": "これは仮説が正しい確率ではない。", "target": "P-values do not"}
+{"before": "ワーキングメモリには限界がある。", "claim": "若年成人ではおよそ4つまでしか保てない。", "target": "four chunks"}
