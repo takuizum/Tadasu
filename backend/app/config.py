@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     # Paperpile BibTeX export: local .bib file or Paperpile's auto-updating BibTeX URL
     paperpile_bib: Path | None = None
     paperpile_bib_url: str | None = None
+    # Paperpile API key (read-only is enough). When set, papers chosen in the app are read
+    # from Paperpile, and the folder and BibTeX above are not used
+    paperpile_api_key: str | None = None
     # Watch PAPERPILE_DIR / PAPERPILE_BIB in the background and auto-index changes
     paperpile_auto_sync: bool = False
     # Vector search: embeddings via Ollama. Empty model → full-text search only, which finds

@@ -72,6 +72,14 @@ class VerificationResult(BaseModel):
     # Estimated probability (0-1) that the claim is true given the evidence.
     # None when it could not be judged (unverified, no evidence, no LLM).
     probability: float | None = Field(default=None, ge=0, le=1)
+    # Why a claim is "unverified". "inconclusive" is a verdict: the LLM read the evidence and
+    # could not decide from it. In the other cases no LLM has judged the claim.
+    unverified_reason: (
+        Literal["inconclusive", "no_evidence", "citation_missing", "no_llm", "error"] | None
+    ) = None
+    # Cited keys with no text in the library. A claim with citations is checked against the cited
+    # papers only; when all are missing it is not checked ("citation_missing").
+    missing_citations: list[str] = Field(default_factory=list)
     evidence: list[Evidence] = Field(default_factory=list)
     # The first this many items of `evidence` are the ones the verdict relies on
     used_evidence: int = 0
@@ -126,6 +134,14 @@ class PaperpileSyncStats(BaseModel):
     unmatched: list[str] = Field(default_factory=list)
 
 
+class PaperpileProgress(BaseModel):
+    """References listed, or PDFs read, so far. `total` is 0 until known."""
+
+    listing: bool = False
+    done: int = 0
+    total: int = 0
+
+
 class PaperpileStatus(BaseModel):
     configured: bool
     auto_sync: bool = False
@@ -139,6 +155,40 @@ class PaperpileStatus(BaseModel):
     total_chunks: int
     last_synced_at: float | None = None
     last_sync: PaperpileSyncStats | None = None
+    # With the Paperpile API, which is read in the background
+    uses_api: bool = False
+    library_total: int = 0  # references in the list
+    library_selected: int = 0  # those used as evidence
+    library_refreshed_at: float | None = None
+    progress: PaperpileProgress | None = None  # None: not running
+    sync_error: str | None = None  # why the last one stopped
+
+
+class LibraryItem(BaseModel):
+    """A reference at Paperpile. Only selected ones are read and used as evidence."""
+
+    id: str
+    citation_key: str
+    title: str | None
+    authors: str | None
+    year: int | None
+    folders: list[str]  # ids
+    has_pdf: bool
+    selected: bool
+    content: Literal["pdf", "abstract"] | None  # what is indexed
+    view_url: str | None  # the PDF in Paperpile's viewer
+
+
+class PaperpileLibrary(BaseModel):
+    items: list[LibraryItem]
+    folders: dict[str, str]  # id → name with parents, "Statistics / IRT"
+
+
+class LibrarySelection(BaseModel):
+    """Reference ids to start and to stop using. Others stay as they are."""
+
+    add: list[str] = Field(default_factory=list)
+    remove: list[str] = Field(default_factory=list)
 
 
 class CitationCandidate(BaseModel):
@@ -204,6 +254,7 @@ class SecretsSet(BaseModel):
     tavily_api_key: bool
     semantic_scholar_api_key: bool
     paperpile_bib_url: bool  # the URL contains an access token
+    paperpile_api_key: bool
 
 
 class SettingsInfo(BaseModel):
@@ -244,12 +295,13 @@ class SettingsUpdate(BaseModel):
     tavily_api_key: str | None = None
     semantic_scholar_api_key: str | None = None
     paperpile_bib_url: str | None = None
+    paperpile_api_key: str | None = None
 
 
 class ConnectionTestRequest(BaseModel):
     """Try the service with the values on the page, saved or not."""
 
-    target: Literal["strict_llm", "light_llm", "search"]
+    target: Literal["strict_llm", "light_llm", "search", "paperpile"]
     changes: SettingsUpdate = Field(default_factory=SettingsUpdate)
 
 

@@ -9,15 +9,19 @@ import {
 } from "../lib/api";
 import type { PaperpileStatus, SourceInfo } from "../types/factcheck";
 import { safeHref } from "../lib/safeUrl";
+import { CitationHelp } from "./CitationHelp";
+import { PaperpileLibraryBox } from "./PaperpileLibraryBox";
 
 interface Props {
+  /** For the papers cited in it */
+  doc?: string;
   /** Called after sources change, so the document can be re-checked with them. */
   onChanged(): void;
   /** The first-run guide has its own Paperpile part */
   hidePaperpile?: boolean;
 }
 
-export function SourcesPanel({ onChanged, hidePaperpile = false }: Props) {
+export function SourcesPanel({ doc = "", onChanged, hidePaperpile = false }: Props) {
   const [sources, setSources] = useState<SourceInfo[]>([]);
   const [paperpile, setPaperpile] = useState<PaperpileStatus | null>(null);
   const [url, setUrl] = useState("");
@@ -102,7 +106,7 @@ export function SourcesPanel({ onChanged, hidePaperpile = false }: Props) {
                 </span>
               )}
             </div>
-            {paperpile.configured && (
+            {paperpile.configured && !paperpile.uses_api && (
               <button
                 type="button"
                 onClick={() => void onSyncPaperpile()}
@@ -114,40 +118,46 @@ export function SourcesPanel({ onChanged, hidePaperpile = false }: Props) {
             )}
           </div>
 
-          <div className="text-xs text-slate-600 space-y-0.5">
-            <div>
-              登録論文: <span className="font-medium text-slate-800">{paperpile.total_papers}</span>{" "}
-              本（PDF {paperpile.pdf_papers}
-              {paperpile.bib_only_papers > 0 && ` / Abstractのみ ${paperpile.bib_only_papers}`}）
-              ・ 引用キー対応 <span className="font-medium">{paperpile.linked_papers}</span> 本 ・{" "}
-              {paperpile.total_chunks} 区画
+          {paperpile.uses_api ? (
+            <PaperpileLibraryBox doc={doc} onChanged={onChanged} />
+          ) : (
+            <div className="text-xs text-slate-600 space-y-0.5">
+              <div>
+                登録論文: <span className="font-medium text-slate-800">{paperpile.total_papers}</span>{" "}
+                本（PDF {paperpile.pdf_papers}
+                {paperpile.bib_only_papers > 0 && ` / Abstractのみ ${paperpile.bib_only_papers}`}）
+                ・ 引用キー対応 <span className="font-medium">{paperpile.linked_papers}</span> 本 ・{" "}
+                {paperpile.total_chunks} 区画
+              </div>
+              {paperpile.unmatched_pdfs > 0 && (
+                <div className="text-amber-700">
+                  BibTeX未対応のPDF: {paperpile.unmatched_pdfs} 本
+                </div>
+              )}
+              {!paperpile.configured && (
+                <div className="text-slate-400">
+                  「設定」タブで Paperpile の APIキーか PDF フォルダを指定すると、ここから同期できます。
+                </div>
+              )}
+              {paperpile.last_synced_at && paperpile.last_sync && (
+                <div className="text-slate-400">
+                  最終同期: {new Date(paperpile.last_synced_at * 1000).toLocaleTimeString("ja-JP")}（新規{" "}
+                  {paperpile.last_sync.indexed} / 書誌更新 {paperpile.last_sync.relinked}
+                  {paperpile.last_sync.bib_indexed > 0 &&
+                    ` / Abstract ${paperpile.last_sync.bib_indexed}`}
+                  {paperpile.last_sync.removed > 0 && ` / 削除 ${paperpile.last_sync.removed}`} / 未変更{" "}
+                  {paperpile.last_sync.unchanged}）
+                </div>
+              )}
             </div>
-            {paperpile.unmatched_pdfs > 0 && (
-              <div className="text-amber-700">
-                BibTeX未対応のPDF: {paperpile.unmatched_pdfs} 本
-              </div>
-            )}
-            {!paperpile.configured && (
-              <div className="text-slate-400">
-                「設定」タブで PDF フォルダか BibTeX を指定すると、ここから同期できます。
-              </div>
-            )}
-            {paperpile.last_synced_at && paperpile.last_sync && (
-              <div className="text-slate-400">
-                最終同期: {new Date(paperpile.last_synced_at * 1000).toLocaleTimeString("ja-JP")}（新規{" "}
-                {paperpile.last_sync.indexed} / 書誌更新 {paperpile.last_sync.relinked}
-                {paperpile.last_sync.bib_indexed > 0 &&
-                  ` / Abstract ${paperpile.last_sync.bib_indexed}`}
-                {paperpile.last_sync.removed > 0 && ` / 削除 ${paperpile.last_sync.removed}`} / 未変更{" "}
-                {paperpile.last_sync.unchanged}）
-              </div>
-            )}
-          </div>
+          )}
         </section>
       )}
 
+      {!hidePaperpile && <CitationHelp />}
+
       <p className="text-xs text-slate-500">
-        追加したWebページやPDFは、Paperpileの論文と同じように根拠として検索されます。
+        追加したWebページやPDFは、Paperpileの論文と同じように、引用のない文の根拠として検索されます。
       </p>
 
       <form onSubmit={onAddUrl} className="flex gap-2">

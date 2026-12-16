@@ -62,10 +62,10 @@ def test_nothing_relevant_leaves_no_evidence():
     assert evidence == []  # no passage mentions attention: the LLM will not be called
 
 
-def test_cited_paper_stays_first_even_with_lower_score():
+def test_a_better_match_does_not_replace_the_cited_paper():
     r = Retriever(store(), settings(reranker_min_score=0.4), reranker=FakeReranker())
     evidence = asyncio.run(r.retrieve(claim("水は100度で沸騰する [@b]。", ["b"])))
-    assert [e.citation_key for e in evidence][:2] == ["b", "w"]  # b scores 0.5, w 1.0
+    assert [e.citation_key for e in evidence] == ["b"]  # b scores 0.5, w 1.0
 
 
 def test_best_passage_of_a_cited_paper_is_never_dropped():

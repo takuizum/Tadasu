@@ -1,5 +1,7 @@
 import asyncio
 
+import pytest
+
 from app.config import Settings
 from app.db.sqlite_store import SqliteStore
 from app.schemas import Claim, Evidence
@@ -53,16 +55,19 @@ def test_no_evidence_skips_llm():
     llm = FakeLLM(error=AssertionError("should not be called"))
     r = run(Verifier(Settings(), llm), evidence=[])
     assert r.status == "unverified" and r.rewrite_priority == 1 and llm.calls == []
+    assert r.unverified_reason == "no_evidence"
 
 
 def test_llm_failure_is_per_claim():
     r = run(Verifier(Settings(), FakeLLM(error=TimeoutError("slow"))))
     assert r.status == "unverified" and "slow" in r.rationale and len(r.evidence) == 2
+    assert r.unverified_reason == "error"
 
 
 def test_unconfigured_llm_returns_unverified():
     r = run(Verifier(Settings(strict_llm_model=None)))
     assert r.status == "unverified" and r.rewrite_priority == 0
+    assert r.unverified_reason == "no_llm"
 
 
 def test_prompt_numbers_evidence_and_includes_context():
@@ -176,3 +181,14 @@ def test_probability_is_clamped_to_status_and_none_when_unverified():
     assert prob("partially_supported", 1.0) == 0.59  # never shown as "おおむね確か"
     assert prob("unverified", 0.5) is None
     assert run(Verifier(Settings(), FakeLLM()), evidence=[]).probability is None
+
+
+@pytest.mark.parametrize(
+    ("status", "reason"), [("unverified", "inconclusive"), ("supported", None)]
+)
+def test_a_verdict_of_cannot_tell_is_not_reported_as_unjudged(status, reason):
+    verdict = VerdictOutput(
+        rationale="主張は…", status=status, probability=0.7, supporting_evidence=[1]
+    )
+    r = Verifier._to_result(CLAIM, EVIDENCE, verdict)
+    assert (r.status, r.unverified_reason) == (status, reason)

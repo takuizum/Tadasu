@@ -7,7 +7,7 @@ import logging
 from typing import Any
 
 from app.config import Settings
-from app.routes_papers import watch_paperpile
+from app.routes_papers import follow_paperpile_api, paperpile_configured, watch_paperpile
 from app.services.embeddings import backfill_in_background, make_vector_index
 from app.services.nli import NliChecker, make_nli, nli_needed
 from app.services.pipeline import Pipeline
@@ -65,9 +65,9 @@ def start_services(state: Any, settings: Settings) -> None:
         background.add(asyncio.create_task(_warm_up(reranker, "evidence not filtered")))
     if nli:
         background.add(asyncio.create_task(_warm_up(nli, "no second opinion on verdicts")))
-    if settings.paperpile_auto_sync and (
-        settings.paperpile_dir or settings.paperpile_bib or settings.paperpile_bib_url
-    ):
+    if settings.paperpile_api_key:
+        background.add(asyncio.create_task(follow_paperpile_api(state)))
+    elif settings.paperpile_auto_sync and paperpile_configured(settings):
         background.add(asyncio.create_task(watch_paperpile(state, asyncio.Event())))
 
 

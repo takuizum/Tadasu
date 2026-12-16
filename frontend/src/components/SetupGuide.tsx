@@ -9,13 +9,14 @@ import { SearchStep } from "./setup/SearchStep";
 const STEPS = ["判定する AI", "検索用のモデル", "資料", "完了"];
 
 interface Props {
+  doc: string;
   /** Settings or sources changed: check the document again */
   onChanged(): void;
   onClose(): void;
 }
 
 /** First-run guide. Every step saves by itself, so it can be left at any point. */
-export function SetupGuide({ onChanged, onClose }: Props) {
+export function SetupGuide({ doc, onChanged, onClose }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [step, setStep] = useState(0);
   const [info, setInfo] = useState<SettingsInfo | null>(null);
@@ -34,7 +35,8 @@ export function SetupGuide({ onChanged, onClose }: Props) {
   return (
     <dialog
       ref={dialog}
-      onClose={onClose}
+      // React also reports the closing of a dialog opened from inside this one
+      onClose={(e) => e.target === e.currentTarget && onClose()}
       aria-labelledby="setup-title"
       className="m-auto flex max-h-[90vh] w-[min(36rem,92vw)] flex-col rounded-xl bg-white p-0 text-sm shadow-xl backdrop:bg-slate-900/40"
     >
@@ -79,7 +81,7 @@ export function SetupGuide({ onChanged, onClose }: Props) {
         ) : step === 1 ? (
           <SearchStep info={info} />
         ) : step === 2 ? (
-          <PapersStep info={info} onSaved={setInfo} onChanged={onChanged} />
+          <PapersStep doc={doc} info={info} onSaved={setInfo} onChanged={onChanged} />
         ) : (
           <Summary />
         )}

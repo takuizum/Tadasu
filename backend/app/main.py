@@ -23,7 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.db.sqlite_store import SqliteStore
-from app.paths import WEB_DIR
+from app.paths import WEB_DIR, code_version
 from app.routes_papers import router as papers_router
 from app.routes_settings import router as settings_router
 from app.routes_setup import router as setup_router
@@ -55,6 +55,10 @@ async def lifespan(app: FastAPI):
     app.state.paperpile_sync_lock = asyncio.Lock()
     app.state.paperpile_last_synced_at = None
     app.state.paperpile_last_sync = None
+    app.state.paperpile_progress = None  # only while reading from the Paperpile API
+    app.state.paperpile_refresh_wanted = False
+    app.state.paperpile_load_wanted = False
+    app.state.paperpile_sync_error = None
     app.state.settings_lock = asyncio.Lock()
     app.state.pulls, app.state.pull_tasks = {}, set()  # routes_setup
     app.state.settings = app.state.reranker = app.state.nli = None
@@ -115,9 +119,12 @@ app.include_router(settings_router)
 app.include_router(setup_router)
 
 
+CODE_VERSION = code_version()  # of the code loaded now, not of later edits
+
+
 @app.get("/api/health")
 async def health() -> dict[str, str]:
-    return {"status": "ok"}
+    return {"status": "ok", "code": CODE_VERSION}
 
 
 @app.get("/api/diagnostics", response_model=SystemDiagnostics)

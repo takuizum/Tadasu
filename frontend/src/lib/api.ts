@@ -4,6 +4,8 @@ import type {
   ConnectionTestResult,
   LLMProvider,
   ModelList,
+  LibrarySelection,
+  PaperpileLibrary,
   PaperpileStatus,
   PullStatus,
   SettingsInfo,
@@ -28,7 +30,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       const body = await res.json();
       if (typeof body.detail === "string") detail = body.detail;
       // FastAPI's own validation errors are a list of English messages
-      else if (Array.isArray(body.detail)) detail = "入力内容が正しくありません。";
+      else if (Array.isArray(body.detail)) detail = "入力内容が正しくありません。Tadasu を更新したばかりなら、終了して起動し直してください。";
     } catch {
       // non-JSON error body: keep the status text
     }
@@ -107,5 +109,14 @@ export const startPull = (model: string) =>
 
 export const getPull = (model: string) =>
   request<PullStatus>(`/api/setup/ollama/pull?model=${encodeURIComponent(model)}`);
+
+export const getPaperpileLibrary = () => request<PaperpileLibrary>("/api/papers/library");
+
+export const selectPapers = (selection: LibrarySelection) =>
+  request<PaperpileStatus>("/api/papers/library/selection", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(selection),
+  });
 
 export const findPaperpileFolders = () => request<string[]>("/api/setup/paperpile-folders");

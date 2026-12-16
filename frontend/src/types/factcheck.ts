@@ -53,6 +53,16 @@ export interface VerificationResult {
   rationale: string;
   /** Probability (0-1) the claim is true given the evidence; null = not judged. */
   probability: number | null;
+  /**
+   * Why a claim is "unverified". "inconclusive" is a verdict: the LLM read the evidence and
+   * could not decide from it. In the other cases no LLM has judged the claim.
+   */
+  unverified_reason: "inconclusive" | "no_evidence" | "citation_missing" | "no_llm" | "error" | null;
+  /**
+   * Cited keys with no text in the library. A claim with citations is checked against the cited
+   * papers only; when all are missing it is not checked ("citation_missing").
+   */
+  missing_citations: string[];
   evidence: Evidence[];
   /** The first this many items of `evidence` are the ones the verdict relies on */
   used_evidence: number;
@@ -111,6 +121,13 @@ export interface PaperpileSyncStats {
   unmatched: string[];
 }
 
+/** References listed, or PDFs read, so far; `total` is 0 until known */
+export interface PaperpileProgress {
+  listing: boolean;
+  done: number;
+  total: number;
+}
+
 export interface PaperpileStatus {
   configured: boolean;
   auto_sync: boolean;
@@ -124,6 +141,43 @@ export interface PaperpileStatus {
   total_chunks: number;
   last_synced_at: number | null;
   last_sync: PaperpileSyncStats | null;
+  uses_api: boolean;
+  /** References in the list from the Paperpile API, and those used as evidence */
+  library_total: number;
+  library_selected: number;
+  /** unix seconds */
+  library_refreshed_at: number | null;
+  /** null: nothing is being read from the Paperpile API */
+  progress: PaperpileProgress | null;
+  sync_error: string | null;
+}
+
+/** A reference at Paperpile; only selected ones are read and used as evidence */
+export interface LibraryItem {
+  id: string;
+  citation_key: string;
+  title: string | null;
+  authors: string | null;
+  year: number | null;
+  /** ids */
+  folders: string[];
+  has_pdf: boolean;
+  selected: boolean;
+  /** What is indexed */
+  content: "pdf" | "abstract" | null;
+  /** The PDF in Paperpile's viewer */
+  view_url: string | null;
+}
+
+export interface PaperpileLibrary {
+  items: LibraryItem[];
+  /** id → name with parents, "Statistics / IRT" */
+  folders: Record<string, string>;
+}
+
+export interface LibrarySelection {
+  add?: string[];
+  remove?: string[];
 }
 
 export interface CitationCandidate {
@@ -195,6 +249,7 @@ export interface SecretsSet {
   tavily_api_key: boolean;
   semantic_scholar_api_key: boolean;
   paperpile_bib_url: boolean;
+  paperpile_api_key: boolean;
 }
 
 export interface SettingsInfo {
@@ -209,7 +264,7 @@ export interface SettingsInfo {
 /** Only changed fields are sent; "" clears a value */
 export type SettingsUpdate = Partial<EditableSettings> & { [K in keyof SecretsSet]?: string };
 
-export type ConnectionTarget = "strict_llm" | "light_llm" | "search";
+export type ConnectionTarget = "strict_llm" | "light_llm" | "search" | "paperpile";
 
 export interface ConnectionTestResult {
   ok: boolean;

@@ -1,13 +1,14 @@
 import type { CheckStatus } from "../hooks/useFactCheck";
-import { LEVELS, levelOf, UNRATED } from "../lib/confidence";
+import { kindOf, LEVELS, type Level, UNRATED, type UnratedKind } from "../lib/confidence";
+import type { PlacedResult } from "../types/factcheck";
 
 export type Scope = "cursor" | "all";
 
 interface Props {
   status: CheckStatus;
   error: string | null;
-  /** Probabilities of all current results (null = not judged) */
-  probabilities: (number | null)[];
+  /** All current results */
+  results: PlacedResult[];
   /** Number of sentences marked OK */
   approved: number;
   /** Model in use, or null when no LLM is configured (undefined while unknown) */
@@ -22,7 +23,7 @@ interface Props {
 export function StatusBar({
   status,
   error,
-  probabilities,
+  results,
   approved,
   llmLabel,
   problems,
@@ -30,15 +31,19 @@ export function StatusBar({
   scope,
   onScopeChange,
 }: Props) {
-  const counts = new Map<number | null, number>();
-  for (const p of probabilities) {
-    const level = levelOf(p);
-    counts.set(level, (counts.get(level) ?? 0) + 1);
+  const counts = new Map<Level | UnratedKind, number>();
+  for (const r of results) {
+    const kind = kindOf(r);
+    counts.set(kind, (counts.get(kind) ?? 0) + 1);
   }
   // Doubles as the color legend for the editor highlights
   const chips = [
     ...([1, 2, 3, 4] as const).map((l) => ({ key: l, ...LEVELS[l] })),
-    { key: null, ...UNRATED },
+    { key: "inconclusive" as const, ...UNRATED.inconclusive },
+    // These need something from the user, so they show only when there are any
+    ...(["citation_missing", "no_evidence", "not_judged"] as const)
+      .filter((k) => counts.has(k))
+      .map((k) => ({ key: k, ...UNRATED[k] })),
   ];
   return (
     <footer className="flex items-center gap-4 border-t border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-600">
@@ -49,7 +54,7 @@ export function StatusBar({
       </span>
       <span className="flex shrink-0 items-center gap-1 whitespace-nowrap">
         {chips.map((c) => (
-          <span key={String(c.key)} className={`rounded px-1.5 py-0.5 ${c.badgeClass}`}>
+          <span key={c.key} className={`rounded px-1.5 py-0.5 ${c.badgeClass}`}>
             {c.label} {counts.get(c.key) ?? 0}
           </span>
         ))}

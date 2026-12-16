@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { formatProbability, styleOf } from "../lib/confidence";
-import { PRIORITY_LABEL, REVIEW_LABEL, REVIEW_NOTE, STATUS_LABEL } from "../lib/labels";
+import { PRIORITY_LABEL, REVIEW_LABEL, REVIEW_NOTE, scopeNote, STATUS_LABEL } from "../lib/labels";
 import type { PlacedResult } from "../types/factcheck";
 import { safeHref } from "../lib/safeUrl";
 import { canSuggest } from "../lib/suggestion";
@@ -27,7 +27,7 @@ export function InspectorPane(props: Props) {
       {banner}
       <label className="flex items-center gap-1 text-xs text-slate-600">
         <input type="checkbox" checked={showAll} onChange={(e) => onShowAllChange(e.target.checked)} />
-        確からしい文も表示する（通常は「不確か」「疑わしい」「要確認」と手動検証の文だけ）
+        確からしい文・判断できない文も表示する（通常は「不確か」「疑わしい」「要確認」と手動検証の文だけ）
       </label>
       {results.length === 0 ? (
         <p className="text-sm text-slate-500">要確認の文はありません。</p>
@@ -54,7 +54,7 @@ function ResultList({
   return (
     <ul className="space-y-3">
       {results.map((r) => {
-        const status = STATUS_LABEL[r.status];
+        const status = r.status === "unverified" ? null : STATUS_LABEL[r.status];
         return (
           <li
             key={r.claim.id}
@@ -64,11 +64,13 @@ function ResultList({
             }`}
           >
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <span className={`rounded px-2 py-0.5 text-xs font-medium ${status.className}`}>
-                {status.label}
-              </span>
-              <span className={`rounded px-2 py-0.5 text-xs ${styleOf(r.probability).badgeClass}`}>
-                {styleOf(r.probability).label}
+              {status && (
+                <span className={`rounded px-2 py-0.5 text-xs font-medium ${status.className}`}>
+                  {status.label}
+                </span>
+              )}
+              <span className={`rounded px-2 py-0.5 text-xs ${styleOf(r).badgeClass}`}>
+                {styleOf(r).label}
                 {r.probability !== null && ` ${formatProbability(r.probability)}`}
               </span>
               {r.needs_review && (
@@ -80,7 +82,8 @@ function ResultList({
                 <span className="rounded bg-indigo-50 px-2 py-0.5 text-xs text-indigo-700">手動</span>
               )}
               <span className="ml-auto text-xs text-slate-500">
-                書き直し: {PRIORITY_LABEL[r.rewrite_priority] ?? r.rewrite_priority}
+                {/* Without a verdict there is nothing to say about rewriting */}
+                {status && `書き直し: ${PRIORITY_LABEL[r.rewrite_priority] ?? r.rewrite_priority}`}
               </span>
               <button
                 type="button"
@@ -96,6 +99,7 @@ function ResultList({
             </div>
             <p className="mb-2 text-slate-800">{r.claim.text}</p>
             <p className="mb-2 text-xs text-slate-600">{r.rationale}</p>
+            {scopeNote(r) && <p className="mb-2 text-xs text-slate-400">{scopeNote(r)}</p>}
             {r.needs_review && (
               <p className="mb-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">{REVIEW_NOTE}</p>
             )}

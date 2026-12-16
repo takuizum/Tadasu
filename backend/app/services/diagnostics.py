@@ -59,7 +59,7 @@ async def collect_diagnostics(
                 code="llm_unconfigured",
                 message=(
                     "LLM照合モデルが設定されていません。「設定」タブで選んでください。"
-                    "現在は根拠の検索のみ行われ、すべての文が「未評価」になります。"
+                    "現在は根拠の検索のみ行われ、どの文も「未判定」になります。"
                 ),
             )
         )
@@ -188,7 +188,7 @@ async def collect_diagnostics(
                 code="no_evidence_sources",
                 message=(
                     "照合に使う根拠資料がまだ登録されていません。「資料」タブから Webページ・PDF を"
-                    "追加するか Paperpile を同期してください（資料がない間はすべて「未評価」になります）。"
+                    "追加するか Paperpile の論文を読み込んでください（資料がない間はどの文も「資料なし」になります）。"
                 ),
             )
         )

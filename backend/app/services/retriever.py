@@ -6,29 +6,28 @@ English papers). The two rankings are merged with Reciprocal Rank Fusion.
 Vector search also runs with the sentence before the claim in front, for claims like "this drug
 ...". It is an extra ranking, not a replacement: after a change of topic, the added sentence
 alone would pull the search away (measured in eval/README.md).
-Papers matching the claim's citation keys are searched first and listed ahead of others.
+A claim with citations is checked against the cited papers only: nothing else in the library and
+no web search, because the question is whether *those* papers say it. If none of them has been
+loaded, the claim is not checked (missing_citations). Claims without citations use everything.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-import re
 
 import httpx
 
 from app.config import Settings
 from app.db.sqlite_store import ChunkHit, SqliteStore
 from app.schemas import Claim, Evidence
+from app.services.claim_extractor import without_citations
 from app.services.embeddings import VectorIndex
+from app.services.paperpile_api import view_url
 from app.services.reranker import Reranker
 
 log = logging.getLogger(__name__)
 
-_CITATION_MARKUP_RE = re.compile(
-    r"\[[^\]]*@[^\]]*\]"  # Pandoc [@key]
-    r"|\\[a-zA-Z]*cite[a-zA-Z]*\*?(\[[^\]]*\])*\{[^}]*\}"  # LaTeX \cite{key}
-)
 # Whole chunks (indexer.CHUNK_CHARS) go to the verifier: the matching passage is often not
 # at the start of a chunk, especially for vector hits.
 _SNIPPET_CHARS = 1200
@@ -40,23 +39,21 @@ _RRF_K = 60  # standard Reciprocal Rank Fusion constant
 
 
 def query_text(claim: Claim) -> str:
-    return _without_citations(claim.text)
-
-
-def _without_citations(text: str) -> str:
-    return _CITATION_MARKUP_RE.sub("", text).strip()
+    return without_citations(claim.text)
 
 
 def _with_context(claim: Claim, context: str | None) -> list[str]:
     """The claim alone and, when there is a sentence before it, both together."""
     q = query_text(claim)
-    before = _without_citations(context or "")
+    before = without_citations(context or "")
     return [q, f"{before} {q}"] if before else [q]
 
 
 def _pdf_url(hit: ChunkHit) -> str | None:
     if hit.kind not in ("paperpile", "pdf") or not hit.path or hit.path.startswith("bib:"):
         return None
+    if url := view_url(hit.path, hit.page):
+        return url
     base = f"/api/papers/{hit.paper_id}/pdf"
     return f"{base}#page={hit.page}" if hit.page > 0 else base
 
@@ -91,8 +88,8 @@ def fuse(rankings: list[list[ChunkHit]], limit: int) -> list[ChunkHit]:
 
 
 def cap_evidence(evidence: list[Evidence], cited: list[str], limit: int) -> list[Evidence]:
-    """At most `limit` items, in the same order, taken evenly from each cited paper, the rest
-    of the library and the web, so that the first citation cannot crowd out the others."""
+    """At most `limit` items, in the same order, taken evenly from each cited paper (or from the
+    library and the web), so that the first citation cannot crowd out the others."""
     taken: dict[str, int] = {}
     turn: list[int] = []  # 0 = best of its group, 1 = second best, ...
     for ev in evidence:
@@ -118,6 +115,10 @@ class Retriever:
         self.reranker = reranker
         self.http = http
 
+    def missing_citations(self, claim: Claim) -> list[str]:
+        """Cited keys without any text to check against: not loaded, or mistyped."""
+        return [k for k in claim.citation_keys if not self.store.get_fallback_chunks(k, limit=1)]
+
     async def retrieve(self, claim: Claim, context: str | None = None) -> list[Evidence]:
         """`context`: the sentence before the claim. It is never sent to the web search."""
         queries = _with_context(claim, context)
@@ -138,7 +139,8 @@ class Retriever:
                 log.warning("%s search failed: %s", name, result)
             else:
                 evidence.extend(result)
-        if not evidence and query_vecs and not isinstance(local, BaseException):
+        nothing = not evidence and not isinstance(local, BaseException)
+        if nothing and query_vecs and not claim.citation_keys:
             evidence = await asyncio.to_thread(self._search_relaxed, query_vecs)
         if self.reranker and evidence:
             evidence = await self._rerank(claim, queries, evidence)
@@ -147,7 +149,7 @@ class Retriever:
     async def _rerank(
         self, claim: Claim, queries: list[str], evidence: list[Evidence]
     ) -> list[Evidence]:
-        """Drop evidence the cross-encoder judges unrelated; best first, cited papers first.
+        """Drop evidence the cross-encoder judges unrelated; best first.
 
         The best passage of each cited paper is always kept: the author says it is relevant,
         and one that contradicts the claim scores low exactly when it matters most.
@@ -170,7 +172,7 @@ class Retriever:
             for ev, s in zip(evidence, scores, strict=True)
             if s >= self.settings.reranker_min_score or s == best.get(ev.citation_key)
         ]
-        kept.sort(key=lambda ev: (ev.citation_key not in cited, -ev.score))
+        kept.sort(key=lambda ev: -ev.score)
         return kept
 
     # ---- local ----------------------------------------------------------------------------
@@ -200,8 +202,9 @@ class Retriever:
     def _search_local(self, claim: Claim, query_vecs: list[list[float]]) -> list[Evidence]:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
-        hits: list[ChunkHit] = []
-        seen: set[int] = set()
+        if not claim.citation_keys:
+            return [_evidence(h) for h in self._ranked(q, query_vecs, None)]
+        hits: dict[int, ChunkHit] = {}
         for key in claim.citation_keys:
             # A Japanese claim shares no words with the English paper it cites: without a hit,
             # show the verifier that paper's abstract / opening instead of nothing
@@ -209,19 +212,13 @@ class Retriever:
                 key, limit=min(2, limit)
             )
             for h in key_hits:
-                if h.chunk_id not in seen:
-                    hits.append(h)
-                    seen.add(h.chunk_id)
-        for h in self._ranked(q, query_vecs, None):
-            if h.chunk_id not in seen:
-                hits.append(h)
-                seen.add(h.chunk_id)
-        return [_evidence(h) for h in hits[: limit + len(claim.citation_keys) * limit]]
+                hits.setdefault(h.chunk_id, h)
+        return [_evidence(h) for h in hits.values()]
 
     # ---- web ------------------------------------------------------------------------------
 
     async def _search_web(self, claim: Claim) -> list[Evidence]:
-        return await self.search_web(query_text(claim))
+        return [] if claim.citation_keys else await self.search_web(query_text(claim))
 
     async def search_web(self, q: str) -> list[Evidence]:
         provider = self.settings.search_provider

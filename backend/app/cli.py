@@ -20,7 +20,7 @@ from pathlib import Path
 
 import httpx
 
-from app.paths import FRONTEND_DIR, IS_CHECKOUT, WEB_DIR, home_dir
+from app.paths import FRONTEND_DIR, IS_CHECKOUT, WEB_DIR, code_version, home_dir
 
 # Inputs of the frontend build: if any is newer than dist/index.html, rebuild
 BUILD_INPUTS = ["src", "index.html", "package.json", "package-lock.json", "vite.config.ts"]
@@ -67,10 +67,16 @@ def build_frontend(force: bool = False) -> None:
 
 
 def _is_running(url: str) -> bool:
+    return _running_code(url) is not None
+
+
+def _running_code(url: str) -> str | None:
+    """Code version of the Tadasu at `url`; "" from versions that did not report it yet."""
     try:
-        return httpx.get(f"{url}/api/health", timeout=1).status_code == 200
-    except httpx.HTTPError:
-        return False
+        resp = httpx.get(f"{url}/api/health", timeout=1)
+        return str(resp.json().get("code", "")) if resp.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        return None
 
 
 def _open_when_ready(url: str, timeout: float = 60) -> None:
@@ -117,7 +123,12 @@ def main(argv: list[str] | None = None) -> None:
     os.chdir(home)
     url = f"http://localhost:{args.port}"
 
-    if _is_running(url):
+    if (running := _running_code(url)) is not None:
+        if running != code_version():
+            sys.exit(
+                f"更新前の Tadasu が動いたままです: {url}\n"
+                "起動したターミナルで Ctrl+C を押して終了してから、もう一度実行してください。"
+            )
         print(f"Tadasu はすでに起動しています: {url}")
         if not args.no_browser:
             webbrowser.open(url)

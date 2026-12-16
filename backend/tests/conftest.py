@@ -26,6 +26,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("PAPERPILE_DIR", "")
     monkeypatch.setenv("PAPERPILE_BIB", "")
     monkeypatch.setenv("PAPERPILE_BIB_URL", "")
+    monkeypatch.setenv("PAPERPILE_API_KEY", "")
     monkeypatch.setenv("PAPERPILE_AUTO_SYNC", "false")
     get_settings.cache_clear()
     from app.main import app

@@ -31,12 +31,35 @@ export const LEVELS: Record<Level, LevelStyle> = {
   4: { label: "疑わしい", min: 0, editorClass: "fc-level-4", badgeClass: "bg-red-100 text-red-800", barClass: "bg-red-400" },
 };
 
-export const UNRATED = {
-  label: "未評価",
+const NO_LEVEL = {
   editorClass: "",
   badgeClass: "bg-slate-100 text-slate-600",
   barClass: "bg-slate-300",
 };
+
+/** Claims without a probability. Only "inconclusive" was judged by the LLM; say so. */
+export const UNRATED = {
+  inconclusive: { label: "判断できない", ...NO_LEVEL },
+  no_evidence: { label: "資料なし", ...NO_LEVEL },
+  citation_missing: {
+    label: "引用先が未読み込み",
+    ...NO_LEVEL,
+    badgeClass: "bg-amber-50 text-amber-800 ring-1 ring-inset ring-amber-300",
+  },
+  not_judged: { label: "未判定", ...NO_LEVEL },
+};
+
+export type UnratedKind = keyof typeof UNRATED;
+
+type Rated = Pick<PlacedResult, "probability" | "unverified_reason">;
+
+/** Display level, or why there is none */
+export function kindOf(r: Rated): Level | UnratedKind {
+  const level = levelOf(r.probability);
+  if (level !== null) return level;
+  const reason = r.unverified_reason;
+  return reason === null || reason === "no_llm" || reason === "error" ? "not_judged" : reason;
+}
 
 export function levelOf(probability: number | null): Level | null {
   if (probability === null || Number.isNaN(probability)) return null;
@@ -46,9 +69,9 @@ export function levelOf(probability: number | null): Level | null {
   return 4;
 }
 
-export function styleOf(probability: number | null): Omit<LevelStyle, "min"> {
-  const level = levelOf(probability);
-  return level === null ? UNRATED : LEVELS[level];
+export function styleOf(r: Rated): Omit<LevelStyle, "min"> {
+  const kind = kindOf(r);
+  return typeof kind === "number" ? LEVELS[kind] : UNRATED[kind];
 }
 
 export function formatProbability(probability: number | null): string {

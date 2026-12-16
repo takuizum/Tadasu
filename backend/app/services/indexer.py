@@ -17,8 +17,10 @@ import argparse
 import asyncio
 import logging
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Protocol
 
 import pymupdf
 
@@ -70,6 +72,8 @@ def paper_meta(pdf: Path, mtime: float, library: PaperLibrary | None) -> PaperMe
 
 # `papers.path` of a BibTeX entry indexed from its abstract, without a PDF
 BIB_PREFIX = "bib:"
+# ... and of a PDF read through the Paperpile API, which stays at Paperpile
+API_PREFIX = "paperpile:"
 
 
 @dataclass
@@ -105,7 +109,7 @@ def index_directory(
         else:
             log.warning("PDF folder not found, keeping its papers: %s", pdf_dir)
     if library is not None:
-        _sync_abstracts(store, library, stats)
+        sync_abstracts(store, library.entries, stats)
     return stats
 
 
@@ -150,17 +154,42 @@ def _sync_pdfs(
     if stale and not found:
         log.warning("no PDFs in %s, keeping %d indexed papers", pdf_dir, len(stale))
         return
+    # Back from the API to the folder: do not list the same paper twice
+    rows = store.list_papers_by_kind("paperpile")
+    in_folder = {m.citation_key for _, m in rows if m.path in found and m.citation_key}
+    stale += [i for i, m in rows if m.path.startswith(API_PREFIX) and m.citation_key in in_folder]
     for paper_id in stale:
         store.delete_paper(paper_id)
         stats.removed += 1
 
 
-def _sync_abstracts(store: SqliteStore, library: PaperLibrary, stats: IndexStats) -> None:
-    """Index the abstract of every BibTeX entry that has no indexed PDF."""
+class HasAbstract(Protocol):
+    """A BibTeX entry or a reference from the Paperpile API."""
+
+    @property
+    def key(self) -> str: ...
+    @property
+    def title(self) -> str | None: ...
+    @property
+    def authors(self) -> str | None: ...
+    @property
+    def year(self) -> int | None: ...
+    @property
+    def url(self) -> str | None: ...
+    @property
+    def doi(self) -> str | None: ...
+    @property
+    def abstract(self) -> str | None: ...
+
+
+def sync_abstracts(
+    store: SqliteStore, entries: Iterable[HasAbstract], stats: IndexStats, prune: bool = True
+) -> None:
+    """Index the abstract of every entry that has no indexed PDF. `prune` removes the others."""
     rows = store.list_papers_by_kind("paperpile")
     with_pdf = {row.citation_key for _, row in rows if not _is_bib_row(row)}
     wanted: set[str] = set()
-    for entry in library.entries:
+    for entry in entries:
         if entry.key in with_pdf or not entry.abstract:
             continue
         meta = PaperMeta(
@@ -178,7 +207,7 @@ def _sync_abstracts(store: SqliteStore, library: PaperLibrary, stats: IndexStats
             continue
         store.upsert_paper(meta, [(0, chunk) for chunk in chunk_text(entry.abstract)])
         stats.bib_indexed += 1
-    for paper_id, row in rows:
+    for paper_id, row in rows if prune else []:
         if _is_bib_row(row) and row.path not in wanted:
             store.delete_paper(paper_id)
             stats.removed += 1

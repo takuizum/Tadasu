@@ -1,6 +1,6 @@
 import { suggest } from "../lib/api";
 import { formatProbability, styleOf } from "../lib/confidence";
-import { REVIEW_LABEL, REVIEW_NOTE, STATUS_LABEL } from "../lib/labels";
+import { REVIEW_LABEL, REVIEW_NOTE, scopeNote, STATUS_LABEL } from "../lib/labels";
 import { canSuggest, suggestRequest } from "../lib/suggestion";
 import type { VerificationResult } from "../types/factcheck";
 
@@ -64,7 +64,7 @@ export function renderClaimTooltip(
   onApprove?: () => void,
   onApply?: (suggestion: string) => void,
 ): HTMLElement {
-  const style = styleOf(r.probability);
+  const style = styleOf(r);
   const root = el(
     "div",
     "w-80 space-y-2 rounded-lg border border-slate-200 bg-white p-3 text-xs text-slate-700 shadow-lg",
@@ -75,7 +75,9 @@ export function renderClaimTooltip(
   if (r.probability !== null) {
     head.append(el("span", "font-semibold text-slate-800", `正しい確率 ${formatProbability(r.probability)}`));
   }
-  head.append(el("span", "ml-auto text-slate-400", STATUS_LABEL[r.status].label));
+  if (r.status !== "unverified") {
+    head.append(el("span", "ml-auto text-slate-400", STATUS_LABEL[r.status].label));
+  }
   root.append(head);
 
   if (r.probability !== null) {
@@ -87,6 +89,8 @@ export function renderClaimTooltip(
   }
 
   root.append(el("p", "leading-relaxed", r.rationale));
+  const scope = scopeNote(r);
+  if (scope) root.append(el("p", "text-slate-400", scope));
 
   if (r.needs_review) {
     const box = el("div", "rounded bg-amber-50 px-2 py-1 text-amber-900");

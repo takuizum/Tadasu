@@ -109,3 +109,51 @@ def test_weaker_matches_are_used_only_when_nothing_else_is_found():
     text = "この薬は律速酵素を阻害する。"  # similarity 0.35
     assert retrieve(text, vector_min_similarity=0.4)[0] == ["Statins (p.1)"]
     assert retrieve(text, vector_min_similarity=0.5)[0] == []  # still below the relaxed limit
+
+
+# ---- citations -----------------------------------------------------------------------------
+
+
+def check(text, llm=None, search=None):
+    """Two papers about boiling water; only "a1" and "b1" can be cited."""
+    store = SqliteStore(":memory:")
+    for key, body in (("a1", "水は1気圧では100度で沸騰する。"), ("b1", "コーヒーの淹れ方。")):
+        paper = PaperMeta(path=f"{key}.pdf", title=key, citation_key=key)
+        store.upsert_paper(paper, [(1, body)])
+    settings, llm = Settings(search_provider="none"), llm or CountingLLM()
+    retriever = Retriever(store, settings)
+    if search:
+        retriever.search_web = search
+    pipeline = Pipeline(retriever, Verifier(settings, llm), 1)
+
+    async def go():
+        return [r async for r in pipeline.run([Segment(hash="h", text=text)])]
+
+    [result] = asyncio.run(go())
+    return result, llm.prompts
+
+
+def test_a_cited_claim_is_checked_against_the_cited_paper_only():
+    searched = []
+
+    async def search(q):
+        searched.append(q)
+        return []
+
+    result, prompts = check("水は1気圧では100度で沸騰する [@b1]。", search=search)
+    assert {e.citation_key for e in result.evidence} == {"b1"}  # a1 says exactly this
+    assert "a1" not in prompts[0] and searched == [] and result.missing_citations == []
+    result, _ = check("水は1気圧では100度で沸騰する。", search=search)
+    assert "a1" in {e.citation_key for e in result.evidence} and len(searched) == 1
+
+
+def test_other_papers_do_not_stand_in_for_a_cited_one_that_is_not_loaded():
+    result, prompts = check("水は1気圧では100度で沸騰する [@x9]。")
+    assert (result.status, result.unverified_reason) == ("unverified", "citation_missing")
+    assert prompts == [] and result.evidence == [] and "@x9" in result.rationale
+
+
+def test_the_loaded_one_of_two_cited_papers_is_used():
+    result, prompts = check("水は1気圧では100度で沸騰する [@x9; @a1]。")
+    assert result.status == "supported" and len(prompts) == 1
+    assert result.missing_citations == ["x9"]

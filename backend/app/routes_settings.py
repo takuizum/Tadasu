@@ -31,7 +31,7 @@ from app.schemas import (
     SettingsInfo,
     SettingsUpdate,
 )
-from app.services.connection_test import check_llm, check_search
+from app.services.connection_test import check_llm, check_paperpile, check_search
 from app.services.embeddings import QWEN3_QUERY_PREFIX
 from app.services.env_file import update_env_file
 from app.services.model_list import list_models
@@ -152,7 +152,9 @@ async def update_settings(body: SettingsUpdate, request: Request) -> SettingsInf
     async with state.settings_lock:
         if not values:
             return _info(state.settings)
-        if state.paperpile_sync_lock.locked():
+        # A sync from the API can be stopped and continued; one from the folder cannot
+        api_sync = state.paperpile_progress is not None
+        if state.paperpile_sync_lock.locked() and not api_sync:
             raise HTTPException(
                 status_code=409,
                 detail="Paperpile の同期中です。終わってからもう一度保存してください。",
@@ -179,6 +181,8 @@ async def update_settings(body: SettingsUpdate, request: Request) -> SettingsInf
 async def test_connection(body: ConnectionTestRequest, request: Request) -> ConnectionTestResult:
     """Sends a fixed sample, never the manuscript. Keys left out are the saved ones."""
     settings = _build(await _checked(body.changes))
+    if body.target == "paperpile":
+        return await check_paperpile(settings, request.app.state.http)
     if body.target == "search":
         state = request.app.state
         return await check_search(settings, Retriever(state.store, settings, http=state.http))
