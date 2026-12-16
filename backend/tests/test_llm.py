@@ -69,9 +69,7 @@ def test_anthropic_schema_has_no_unsupported_limits():
         "status": "supported",
         "rationale": "r",
         "probability": 0.9,
-        "rewrite_priority": 0,
         "supporting_evidence": [1],
-        "suggestion": None,
     }
     llm = anthropic_llm([{"type": "text", "text": json.dumps(answer)}], "end_turn", seen)
     assert asyncio.run(llm.generate("sys", "q", VerdictOutput)).status == "supported"
@@ -103,8 +101,17 @@ def test_ollama_sends_schema_format_and_parses_content():
     assert out == Out(answer="ok")
     assert seen["format"]["required"] == ["answer"] and seen["stream"] is False
     assert seen["think"] is False
-    assert seen["options"] == {"temperature": 0, "num_ctx": 16384}
+    assert seen["options"] == {"temperature": 0, "num_ctx": 16384, "num_predict": 2048}
     assert seen["messages"][0] == {"role": "system", "content": "sys"}
+
+
+def test_ollama_answer_cut_off_is_an_error():
+    body = {"message": {"content": '{"answer": "4'}, "done_reason": "length"}
+    transport = httpx.MockTransport(lambda _: httpx.Response(200, json=body))
+    client = httpx.AsyncClient(base_url="http://o", transport=transport)
+    with pytest.raises(LLMError, match="num_predict") as e:
+        asyncio.run(OllamaLLM("qwen", client).generate("sys", "q", Out))
+    assert "構造化出力" in describe_llm_error(e.value, "ollama", "qwen")
 
 
 def gemini_llm(*responses: httpx.Response) -> tuple[GeminiLLM, list[httpx.Request]]:

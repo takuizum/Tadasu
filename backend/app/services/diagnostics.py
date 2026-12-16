@@ -35,7 +35,12 @@ def _model_installed(target: str, installed: set[str]) -> bool:
 
 
 async def collect_diagnostics(
-    settings: Settings, store: SqliteStore, http: httpx.AsyncClient
+    settings: Settings,
+    store: SqliteStore,
+    http: httpx.AsyncClient,
+    *,
+    nli_failed: bool = False,
+    nli_downloading: bool = False,
 ) -> SystemDiagnostics:
     issues: list[DiagnosticIssue] = []
 
@@ -143,6 +148,29 @@ async def collect_diagnostics(
                     message=(f"Ollama（{settings.ollama_base_url}）に接続できません。{effect}"),
                 )
             )
+
+    if nli_downloading:
+        issues.append(
+            DiagnosticIssue(
+                level="warning",
+                code="nli_downloading",
+                message=(
+                    "「裏付けあり」の二重チェックに使うモデル（約340MB）をダウンロードしています。"
+                    "終わるまでは二重チェックなしで判定します。数分待ってから「再検証」を押してください。"
+                ),
+            )
+        )
+    elif nli_failed:
+        issues.append(
+            DiagnosticIssue(
+                level="warning",
+                code="nli_unavailable",
+                message=(
+                    "「裏付けあり」の二重チェックが動いていません（モデルを読み込めませんでした）。"
+                    "初回はダウンロード（約340MB）が必要です。ネットワークとディスクの空きを確認し、「再検証」を押してください。"
+                ),
+            )
+        )
 
     if settings.search_provider == "tavily" and not settings.tavily_api_key:
         issues.append(

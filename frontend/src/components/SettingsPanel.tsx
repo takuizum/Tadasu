@@ -268,7 +268,7 @@ export function SettingsPanel({ onSaved }: Props) {
   );
 
   const text = (
-    name: Exclude<keyof EditableSettings, "paperpile_auto_sync" | NumberField>,
+    name: Exclude<keyof EditableSettings, "paperpile_auto_sync" | "nli_check" | NumberField>,
     label: string,
     options: { placeholder?: string; hint?: ReactNode; onBlur?: () => void } = {},
   ) =>
@@ -493,7 +493,7 @@ export function SettingsPanel({ onSaved }: Props) {
           </summary>
           <div className="mt-2 space-y-2">
             <p className="text-xs text-slate-500">
-              軽いモデルが「要修正」とした文だけを、上のモデルで確かめます。軽いモデルが見逃した誤りは、そのまま残ります。
+              軽いモデルが「要修正」とした文だけを、上のモデルで確かめます。軽いモデルが見逃した誤りは、下の「二重チェック」を使わなければそのまま残ります。
             </p>
             {provider("light_llm_provider")}
             {llmModel("light_llm_model", "軽いモデル", "使わない")}
@@ -574,6 +574,22 @@ export function SettingsPanel({ onSaved }: Props) {
           placeholder: "例: jinaai/jina-reranker-v2-base-multilingual",
           hint: "関係のない根拠を捨てます。初めて使うときは、大きなモデル（約1GB）を Hugging Face からダウンロードします。",
         })}
+      </Section>
+
+      <Section title="二重チェック">
+        <label className="flex items-center gap-1.5 text-xs text-slate-700">
+          <input
+            type="checkbox"
+            checked={form.nli_check}
+            onChange={(e) => set("nli_check", e.target.checked)}
+            disabled={locked("nli_check")}
+          />
+          「裏付けあり」の判定を別のモデルで確かめる
+        </label>
+        <p className="text-xs text-slate-500">
+          誤りの見逃しを減らします。根拠と食い違う可能性があれば、厳密な照合のモデルで判定し直すか、「要確認」と表示します。
+          手元で動き、文章は外部に送りません。LLM を設定して初めて使うときに、モデル（約340MB）を Hugging Face からダウンロードします。
+        </p>
       </Section>
 
       <details

@@ -3,6 +3,9 @@
 Local search is hybrid: full-text (FTS5 trigram, exact wording) and, when an embedding model
 is configured and its vectors are built, vector search (meaning; also Japanese text against
 English papers). The two rankings are merged with Reciprocal Rank Fusion.
+Vector search also runs with the sentence before the claim in front, for claims like "this drug
+...". It is an extra ranking, not a replacement: after a change of topic, the added sentence
+alone would pull the search away (measured in eval/README.md).
 Papers matching the claim's citation keys are searched first and listed ahead of others.
 """
 
@@ -29,11 +32,26 @@ _CITATION_MARKUP_RE = re.compile(
 # Whole chunks (indexer.CHUNK_CHARS) go to the verifier: the matching passage is often not
 # at the start of a chunk, especially for vector hits.
 _SNIPPET_CHARS = 1200
+# With no evidence at all, vector hits this much below vector_min_similarity are used after all:
+# a wrong claim left without evidence is never questioned
+_RELAX_SIMILARITY = 0.1
+_RELAXED_LIMIT = 3
 _RRF_K = 60  # standard Reciprocal Rank Fusion constant
 
 
 def query_text(claim: Claim) -> str:
-    return _CITATION_MARKUP_RE.sub("", claim.text).strip()
+    return _without_citations(claim.text)
+
+
+def _without_citations(text: str) -> str:
+    return _CITATION_MARKUP_RE.sub("", text).strip()
+
+
+def _with_context(claim: Claim, context: str | None) -> list[str]:
+    """The claim alone and, when there is a sentence before it, both together."""
+    q = query_text(claim)
+    before = _without_citations(context or "")
+    return [q, f"{before} {q}"] if before else [q]
 
 
 def _pdf_url(hit: ChunkHit) -> str | None:
@@ -41,6 +59,18 @@ def _pdf_url(hit: ChunkHit) -> str | None:
         return None
     base = f"/api/papers/{hit.paper_id}/pdf"
     return f"{base}#page={hit.page}" if hit.page > 0 else base
+
+
+def _evidence(h: ChunkHit) -> Evidence:
+    return Evidence(
+        source="local",
+        title=f"{h.title} (p.{h.page})" if h.page else h.title,
+        snippet=h.text[:_SNIPPET_CHARS],
+        url=h.url,
+        pdf_url=_pdf_url(h),
+        citation_key=h.citation_key,
+        score=h.score,
+    )
 
 
 def fuse(rankings: list[list[ChunkHit]], limit: int) -> list[ChunkHit]:
@@ -88,15 +118,17 @@ class Retriever:
         self.reranker = reranker
         self.http = http
 
-    async def retrieve(self, claim: Claim) -> list[Evidence]:
-        query_vec = None
+    async def retrieve(self, claim: Claim, context: str | None = None) -> list[Evidence]:
+        """`context`: the sentence before the claim. It is never sent to the web search."""
+        queries = _with_context(claim, context)
+        query_vecs: list[list[float]] = []
         if self.vectors and self.vectors.ready:
             try:
-                query_vec = await self.vectors.embed_query(query_text(claim))
+                query_vecs = await self.vectors.embed_queries(queries)
             except Exception as e:  # embedding server down: full-text search still works
                 log.warning("query embedding failed, using full-text only: %s", e)
         local, web = await asyncio.gather(
-            asyncio.to_thread(self._search_local, claim, query_vec),
+            asyncio.to_thread(self._search_local, claim, query_vecs),
             self._search_web(claim),
             return_exceptions=True,
         )
@@ -106,18 +138,25 @@ class Retriever:
                 log.warning("%s search failed: %s", name, result)
             else:
                 evidence.extend(result)
+        if not evidence and query_vecs and not isinstance(local, BaseException):
+            evidence = await asyncio.to_thread(self._search_relaxed, query_vecs)
         if self.reranker and evidence:
-            evidence = await self._rerank(claim, evidence)
+            evidence = await self._rerank(claim, queries, evidence)
         return cap_evidence(evidence, claim.citation_keys, self.settings.max_evidence)
 
-    async def _rerank(self, claim: Claim, evidence: list[Evidence]) -> list[Evidence]:
+    async def _rerank(
+        self, claim: Claim, queries: list[str], evidence: list[Evidence]
+    ) -> list[Evidence]:
         """Drop evidence the cross-encoder judges unrelated; best first, cited papers first.
 
         The best passage of each cited paper is always kept: the author says it is relevant,
         and one that contradicts the claim scores low exactly when it matters most.
         """
         try:
-            scores = await self.reranker.score(query_text(claim), [e.snippet for e in evidence])
+            snippets = [e.snippet for e in evidence]
+            # Best of both readings, so that the context can only keep evidence, not drop it
+            per_query = [await self.reranker.score(q, snippets) for q in queries]
+            scores = [max(s) for s in zip(*per_query, strict=True)]
         except Exception as e:  # model missing or broken: keep the unfiltered evidence
             log.warning("reranking failed, evidence not filtered: %s", e)
             return evidence
@@ -136,11 +175,11 @@ class Retriever:
 
     # ---- local ----------------------------------------------------------------------------
 
-    def _ranked(self, q: str, query_vec: list[float] | None, key: str | None) -> list[ChunkHit]:
+    def _ranked(self, q: str, query_vecs: list[list[float]], key: str | None) -> list[ChunkHit]:
         limit = self.settings.evidence_per_source
         rankings = [self.store.search_fts(q, limit=limit * 2, citation_key=key)]
-        if query_vec is not None:
-            min_sim = self.settings.vector_min_similarity
+        min_sim = self.settings.vector_min_similarity
+        for query_vec in query_vecs:
             rankings.append(
                 [
                     h
@@ -150,7 +189,15 @@ class Retriever:
             )
         return fuse(rankings, limit)
 
-    def _search_local(self, claim: Claim, query_vec: list[float] | None = None) -> list[Evidence]:
+    def _search_relaxed(self, query_vecs: list[list[float]]) -> list[Evidence]:
+        min_sim = self.settings.vector_min_similarity - _RELAX_SIMILARITY
+        rankings = [
+            [h for h in self.store.search_vec(v, limit=_RELAXED_LIMIT) if h.score >= min_sim]
+            for v in query_vecs
+        ]
+        return [_evidence(h) for h in fuse(rankings, _RELAXED_LIMIT)]
+
+    def _search_local(self, claim: Claim, query_vecs: list[list[float]]) -> list[Evidence]:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
         hits: list[ChunkHit] = []
@@ -158,29 +205,18 @@ class Retriever:
         for key in claim.citation_keys:
             # A Japanese claim shares no words with the English paper it cites: without a hit,
             # show the verifier that paper's abstract / opening instead of nothing
-            key_hits = self._ranked(q, query_vec, key) or self.store.get_fallback_chunks(
+            key_hits = self._ranked(q, query_vecs, key) or self.store.get_fallback_chunks(
                 key, limit=min(2, limit)
             )
             for h in key_hits:
                 if h.chunk_id not in seen:
                     hits.append(h)
                     seen.add(h.chunk_id)
-        for h in self._ranked(q, query_vec, None):
+        for h in self._ranked(q, query_vecs, None):
             if h.chunk_id not in seen:
                 hits.append(h)
                 seen.add(h.chunk_id)
-        return [
-            Evidence(
-                source="local",
-                title=f"{h.title} (p.{h.page})" if h.page else h.title,
-                snippet=h.text[:_SNIPPET_CHARS],
-                url=h.url,
-                pdf_url=_pdf_url(h),
-                citation_key=h.citation_key,
-                score=h.score,
-            )
-            for h in hits[: limit + len(claim.citation_keys) * limit]
-        ]
+        return [_evidence(h) for h in hits[: limit + len(claim.citation_keys) * limit]]
 
     # ---- web ------------------------------------------------------------------------------
 

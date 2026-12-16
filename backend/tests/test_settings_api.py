@@ -169,6 +169,7 @@ def test_bad_values_leave_the_file_alone(client, env):
 
 def test_environment_variables_win_and_are_reported(client, env, monkeypatch):
     monkeypatch.setenv("STRICT_LLM_MODEL", "from-env")
+    monkeypatch.delenv("NLI_CHECK")  # set by the `client` fixture
     assert client.get("/api/settings").json()["overridden"] == ["strict_llm_model"]
     r = client.put("/api/settings", json={"strict_llm_model": "x"})
     assert r.status_code == 422 and "STRICT_LLM_MODEL" in r.json()["detail"]
@@ -249,9 +250,7 @@ class SampleLLM:
             status=self.answer,
             rationale="",
             probability=0.1,
-            rewrite_priority=0,
             supporting_evidence=[],
-            suggestion=None,
         )
 
 

@@ -21,6 +21,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setenv("LIGHT_LLM_MODEL", "")
     monkeypatch.setenv("EMBEDDING_MODEL", "")
     monkeypatch.setenv("RERANKER_MODEL", "")
+    monkeypatch.setenv("NLI_CHECK", "false")  # would download a model
     # A developer's .env must not make tests read their real library
     monkeypatch.setenv("PAPERPILE_DIR", "")
     monkeypatch.setenv("PAPERPILE_BIB", "")

@@ -44,6 +44,8 @@ interface Props {
   onManualChange(ranges: ManualRange[]): void;
   /** OK pressed on a hover card */
   onApprove(result: PlacedResult): void;
+  /** A rewrite made on a hover card is to be applied */
+  onApply(result: PlacedResult, suggestion: string): void;
   /** ⌘S / Ctrl+S */
   onSave(): void;
 }
@@ -124,9 +126,26 @@ function buildDecorations(results: PlacedResult[], activeId: string | null): Dec
   return Decoration.set(ranges, true);
 }
 
+/** Where the claim is now: an edit before it moves it while its hover card stays open. */
+function currentRange(view: EditorView, result: PlacedResult, from: number, to: number) {
+  let best = { from, to };
+  let distance = Infinity;
+  view.state.field(decorationField).between(0, view.state.doc.length, (f, t, value) => {
+    const same = (value.spec.result as PlacedResult).claim.text === result.claim.text;
+    if (same && Math.abs(f - from) < distance) {
+      best = { from: f, to: t };
+      distance = Math.abs(f - from);
+    }
+  });
+  return best;
+}
+
 // Hover card: find the highlight under the pointer in the (edit-mapped) decorations, so the
 // card follows the text even before the next check recomputes positions.
-function claimHover(onApprove: (r: PlacedResult) => void) {
+function claimHover(
+  onApprove: (r: PlacedResult) => void,
+  onApply: (r: PlacedResult, suggestion: string) => void,
+) {
   return hoverTooltip(
   (view, pos, side) => {
     let found: { from: number; to: number; result: PlacedResult } | null = null;
@@ -137,16 +156,23 @@ function claimHover(onApprove: (r: PlacedResult) => void) {
       }
     });
     if (!found) return null;
-    const { from, to, result } = found;
+    const { from, to, result } = found as { from: number; to: number; result: PlacedResult };
     return {
       pos: from,
       end: to,
       above: true,
       create: () => ({
-        dom: renderClaimTooltip(result, () => {
-          onApprove(result);
-          view.dispatch({ effects: closeHoverTooltips });
-        }),
+        dom: renderClaimTooltip(
+          result,
+          () => {
+            onApprove(result);
+            view.dispatch({ effects: closeHoverTooltips });
+          },
+          (suggestion) => {
+            onApply({ ...result, ...currentRange(view, result, from, to) }, suggestion);
+            view.dispatch({ effects: closeHoverTooltips });
+          },
+        ),
       }),
     };
   },
@@ -179,14 +205,15 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
     onCursor,
     onManualChange,
     onApprove,
+    onApply,
     onSave,
   },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacks = useRef({ onChange, onCursor, onManualChange, onApprove, onSave });
-  callbacks.current = { onChange, onCursor, onManualChange, onApprove, onSave };
+  const callbacks = useRef({ onChange, onCursor, onManualChange, onApprove, onApply, onSave });
+  callbacks.current = { onChange, onCursor, onManualChange, onApprove, onApply, onSave };
   const citationsRef = useRef<CitationCandidate[]>(citations);
   citationsRef.current = citations;
 
@@ -203,7 +230,10 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
           EditorView.lineWrapping,
           decorationField,
           manualField,
-          claimHover((r) => callbacks.current.onApprove(r)),
+          claimHover(
+            (r) => callbacks.current.onApprove(r),
+            (r, suggestion) => callbacks.current.onApply(r, suggestion),
+          ),
           // Above basicSetup's keymaps so the browser's own ⌘S never fires
           Prec.high(
           keymap.of([

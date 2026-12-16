@@ -121,9 +121,8 @@ class VectorIndex:
                     on_progress(*self.store.embedding_counts())
             return embedded
 
-    async def embed_query(self, text: str) -> list[float]:
-        [vector] = await self.embedder.embed([text], "query")
-        return vector
+    async def embed_queries(self, texts: list[str]) -> list[list[float]]:
+        return await self.embedder.embed(texts, "query")
 
 
 def make_vector_index(store: SqliteStore, settings: Settings) -> VectorIndex | None:

@@ -8,6 +8,8 @@ import type {
   SettingsInfo,
   SettingsUpdate,
   SourceInfo,
+  SuggestRequest,
+  SuggestResponse,
   SystemDiagnostics,
 } from "../types/factcheck";
 
@@ -59,6 +61,13 @@ export const syncPaperpile = () =>
   request<PaperpileStatus>("/api/papers/sync", { method: "POST" });
 
 export const listCitations = () => request<CitationCandidate[]>("/api/papers/citations");
+
+export const suggest = (body: SuggestRequest) =>
+  request<SuggestResponse>("/api/suggest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
 
 export const getDiagnostics = () => request<SystemDiagnostics>("/api/diagnostics");
 

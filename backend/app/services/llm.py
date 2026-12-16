@@ -175,6 +175,10 @@ def _gemini_text(data: dict[str, Any]) -> str:
 
 
 class OllamaLLM:
+    # Ollama's default has no limit: a small model can repeat itself until the timeout. Normal
+    # answers are under 400 tokens; a long selected range with a rewrite needs more.
+    max_tokens = 2048
+
     def __init__(self, model: str, client: httpx.AsyncClient, num_ctx: int = 16384) -> None:
         self.model = model
         self.client = client
@@ -194,11 +198,18 @@ class OllamaLLM:
                 ],
                 "format": output.model_json_schema(),
                 "stream": False,
-                "options": {"temperature": 0, "num_ctx": self.num_ctx},
+                "options": {
+                    "temperature": 0,
+                    "num_ctx": self.num_ctx,
+                    "num_predict": self.max_tokens,
+                },
             },
         )
         r.raise_for_status()
-        return output.model_validate_json(r.json()["message"]["content"])
+        data = r.json()
+        if data.get("done_reason") == "length":
+            raise LLMError("answer cut off at num_predict")
+        return output.model_validate_json(data["message"]["content"])
 
 
 def describe_llm_error(
