@@ -13,9 +13,11 @@ import { safeHref } from "../lib/safeUrl";
 interface Props {
   /** Called after sources change, so the document can be re-checked with them. */
   onChanged(): void;
+  /** The first-run guide has its own Paperpile part */
+  hidePaperpile?: boolean;
 }
 
-export function SourcesPanel({ onChanged }: Props) {
+export function SourcesPanel({ onChanged, hidePaperpile = false }: Props) {
   const [sources, setSources] = useState<SourceInfo[]>([]);
   const [paperpile, setPaperpile] = useState<PaperpileStatus | null>(null);
   const [url, setUrl] = useState("");
@@ -89,7 +91,7 @@ export function SourcesPanel({ onChanged }: Props) {
 
   return (
     <div className="space-y-4 p-3 text-sm">
-      {paperpile && (
+      {paperpile && !hidePaperpile && (
         <section className="rounded-lg border border-slate-200 bg-white p-3 space-y-2">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 font-medium text-slate-800">

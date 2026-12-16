@@ -26,6 +26,7 @@ from app.db.sqlite_store import SqliteStore
 from app.paths import WEB_DIR
 from app.routes_papers import router as papers_router
 from app.routes_settings import router as settings_router
+from app.routes_setup import router as setup_router
 from app.routes_sources import router as sources_router
 from app.runtime import start_services, stop_background
 from app.schemas import (
@@ -55,9 +56,13 @@ async def lifespan(app: FastAPI):
     app.state.paperpile_last_synced_at = None
     app.state.paperpile_last_sync = None
     app.state.settings_lock = asyncio.Lock()
+    app.state.pulls, app.state.pull_tasks = {}, set()  # routes_setup
     app.state.settings = app.state.reranker = app.state.nli = None
     start_services(app.state, settings)
     yield
+    for task in app.state.pull_tasks:
+        task.cancel()
+    await asyncio.gather(*app.state.pull_tasks, return_exceptions=True)
     await stop_background(app.state)
     await app.state.http.aclose()
     store.close()
@@ -107,6 +112,7 @@ async def local_only(request: Request, call_next):
 app.include_router(sources_router)
 app.include_router(papers_router)
 app.include_router(settings_router)
+app.include_router(setup_router)
 
 
 @app.get("/api/health")

@@ -10,10 +10,12 @@ import type {
   SettingsUpdate,
 } from "../types/factcheck";
 import { ModelPicker, type PickerOption } from "./ModelPicker";
+import { ProviderNote } from "./ProviderNote";
 
 interface Props {
   /** Called after settings were saved and applied, so the document can be re-checked. */
   onSaved(): void;
+  onOpenGuide(): void;
 }
 
 type Provider = EditableSettings["strict_llm_provider"];
@@ -125,7 +127,7 @@ const ADVANCED = [
 
 type NumberField = "llm_timeout_seconds" | (typeof ADVANCED)[number]["name"];
 
-export function SettingsPanel({ onSaved }: Props) {
+export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
   const [info, setInfo] = useState<SettingsInfo | null>(null);
   // Only what the user changed; everything else is left alone on save
   const [edits, setEdits] = useState<SettingsUpdate>({});
@@ -451,31 +453,23 @@ export function SettingsPanel({ onSaved }: Props) {
 
   return (
     <form onSubmit={onSubmit} className="space-y-4 p-3 text-sm">
+      <button
+        type="button"
+        onClick={onOpenGuide}
+        disabled={dirty}
+        title={dirty ? "先に、変更を保存するか取り消してください" : undefined}
+        className="text-xs text-blue-700 underline disabled:text-slate-400"
+      >
+        はじめての設定の案内を開く
+      </button>
       <Section title="照合に使う LLM">
         {provider("strict_llm_provider")}
         {(chosen("anthropic") || info.secrets_set.anthropic_api_key) && secret("anthropic_api_key", undefined, () => void loadModels("anthropic", edits))}
         {(chosen("gemini") || info.secrets_set.gemini_api_key) && secret("gemini_api_key", undefined, () => void loadModels("gemini", edits))}
         {llmModel("strict_llm_model", "モデル", "選んでください（選ばないと照合しません）")}
-        {uses("anthropic") && (
-          <Note>
-            Claude を使うと、検証する文・その段落・見つかった根拠（論文の本文の一部を含む）が Anthropic
-            に送られます。
-          </Note>
-        )}
-        {chosen("gemini") && (
-          <Note>
-            Gemini を使うと、検証する文・その段落・見つかった根拠（論文の本文の一部を含む）が Google
-            に送られます。無料枠では、送った内容が Google
-            の製品の改善に使われ、人が読むこともあります。未発表の原稿には、支払いを設定した有料枠のキーを使ってください。
-          </Note>
-        )}
-        {uses("ollama") && (
-          <Note>
-            手元での実行は、パソコンの性能とモデルの大きさで速さが大きく変わります。CPU
-            だけで動かすと、1文に20〜40秒かかることがあります。遅いときは qwen3:4b-instruct
-            などの小さいモデルか、Claude・Gemini を試してください。
-          </Note>
-        )}
+        {uses("anthropic") && <ProviderNote provider="anthropic" />}
+        {chosen("gemini") && <ProviderNote provider="gemini" />}
+        {uses("ollama") && <ProviderNote provider="ollama" />}
         {number(
           "llm_timeout_seconds",
           "1回の照合を待つ上限（秒）",
@@ -674,8 +668,4 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
       {children}
     </section>
   );
-}
-
-function Note({ children }: { children: ReactNode }) {
-  return <p className="rounded bg-amber-50 p-2 text-xs text-amber-900">{children}</p>;
 }

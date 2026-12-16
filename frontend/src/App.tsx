@@ -3,6 +3,7 @@ import { EditorPane, type EditorHandle } from "./components/EditorPane";
 import { InspectorPane } from "./components/InspectorPane";
 import { NoticeBanner } from "./components/NoticeBanner";
 import { ReviewPanel } from "./components/ReviewPanel";
+import { SetupGuide } from "./components/SetupGuide";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { SourcesPanel } from "./components/SourcesPanel";
 import { type Scope, StatusBar } from "./components/StatusBar";
@@ -13,6 +14,7 @@ import { loadDocument, saveDocument } from "./lib/documentStore";
 import { type FileHandle, openTextFile, saveTextFile } from "./lib/fileAccess";
 import { buildNotices } from "./lib/notices";
 import type { ManualRange } from "./lib/segments";
+import { rememberClosed, shouldShowGuide } from "./lib/setup";
 import type { CitationCandidate, PlacedResult, SystemDiagnostics } from "./types/factcheck";
 
 const APPROVED_STORAGE_KEY = "tadasu.approved";
@@ -158,9 +160,14 @@ export default function App() {
 
   // Asked again after every check, so a stopped Ollama shows up (and goes away) by itself
   const [diagnostics, setDiagnostics] = useState<SystemDiagnostics | null>(null);
+  const [guide, setGuide] = useState(false);
+  const firstLook = useRef(true);
   const reloadDiagnostics = useCallback(async () => {
     try {
-      setDiagnostics(await getDiagnostics());
+      const next = await getDiagnostics();
+      setDiagnostics(next);
+      if (firstLook.current && shouldShowGuide(next)) setGuide(true);
+      firstLook.current = false;
     } catch {
       // Server not reachable: the status bar reports that when a check fails
     }
@@ -305,13 +312,27 @@ export default function App() {
                 onRevoke={revoke}
               />
             ) : tab === "settings" ? (
-              <SettingsPanel onSaved={retry} />
+              <SettingsPanel
+                key={guide ? "guide" : "page"} // read again what the guide has changed
+                onSaved={retry}
+                onOpenGuide={() => setGuide(true)}
+              />
             ) : (
               <SourcesPanel onChanged={onSourcesChanged} />
             )}
           </div>
         </aside>
       </main>
+      {guide && (
+        <SetupGuide
+          onChanged={onSourcesChanged}
+          onClose={() => {
+            rememberClosed();
+            setGuide(false);
+            void reloadDiagnostics();
+          }}
+        />
+      )}
       <StatusBar
         status={status}
         error={error}

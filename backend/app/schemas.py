@@ -275,3 +275,20 @@ class ModelList(BaseModel):
     ok: bool
     models: list[ModelChoice] = Field(default_factory=list)
     message: str | None = None  # why there is no list
+
+
+# ---- first-run guide ----------------------------------------------------------------------
+
+
+class PullRequest(BaseModel):
+    model: str
+
+
+class PullStatus(BaseModel):
+    """Download of an Ollama model. Sizes in bytes, 0 until known."""
+
+    model: str
+    state: Literal["none", "running", "done", "failed"]
+    completed: int = 0
+    total: int = 0
+    message: str | None = None  # why it failed
