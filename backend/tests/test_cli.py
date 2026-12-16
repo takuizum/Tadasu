@@ -30,9 +30,9 @@ def test_needs_install_follows_lockfile(tmp_path):
 
 
 def test_built_frontend_is_served_next_to_api(client: TestClient):
-    from app.main import FRONTEND_DIST
+    from app.paths import WEB_DIR
 
     assert client.get("/api/health").json() == {"status": "ok"}
-    if (FRONTEND_DIST / "index.html").is_file():
+    if (WEB_DIR / "index.html").is_file():
         r = client.get("/")
         assert r.status_code == 200 and '<div id="root"' in r.text

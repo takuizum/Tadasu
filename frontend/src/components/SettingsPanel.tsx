@@ -622,6 +622,17 @@ export function SettingsPanel({ onSaved }: Props) {
         </div>
       </details>
 
+      <p className="text-xs text-slate-400">
+        Tadasu は無保証の自由ソフトウェアです（AGPL-3.0 以降）。
+        <a href="https://github.com/takuizum/Tadasu" target="_blank" rel="noreferrer" className="underline">
+          ソースコードとライセンス
+        </a>
+        {" / "}
+        <a href="/licenses.txt" target="_blank" rel="noreferrer" className="underline">
+          同梱している部品
+        </a>
+      </p>
+
       <div className="sticky bottom-0 -mx-3 space-y-1 border-t border-slate-200 bg-slate-50 px-3 py-2">
         <div className="flex items-center gap-2">
           <button

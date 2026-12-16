@@ -22,6 +22,24 @@
 - `backend/` — FastAPI。主張抽出 → 根拠検索（SQLite FTS5 + sqlite-vec / Web検索）→ 照合（LLM ＋ 二重チェック）を行い、結果を SSE で配信
 - `frontend/` — React + Vite + CodeMirror 6。左ペインがエディタ、右ペインが検証結果カード
 
+## インストール版（準備中）
+
+git や Node.js なしで使える、Apple シリコンの Mac（macOS 14 以降）向けの配布を準備しています。まだ公開していないので、今は次の「セットアップと起動」の方法で使ってください。
+
+- 起動は `tadasu`、終了は Ctrl+C です。
+- 設定（`.env`）と論文などのデータは `~/Library/Application Support/Tadasu` に置きます。入れ直しや更新をしても消えません。場所は環境変数 `TADASU_HOME` で変えられます。
+- これまでリポジトリで使っていた設定とデータは、最初に起動する前に次のコマンドでコピーできます。元のフォルダは変わりません。インストール版にすでに設定かデータがあるときは、上書きせずに止まります。
+
+```bash
+tadasu --import-from /path/to/Tadasu
+```
+
+- 更新は、インストールのコマンドをもう一度実行します。削除は次のコマンドです（設定とデータは残ります）。
+
+```bash
+uv tool uninstall tadasu
+```
+
 ## 必要なもの
 
 - [uv](https://docs.astral.sh/uv/)（Python 3.11+ は uv が自動取得）
@@ -55,7 +73,7 @@ Ollama がなくても動きますが、日本語の文に合う英語論文の�
 
 「設定」タブで、LLM・APIキー・Paperpile の場所・検索の設定を変えられます。保存するとすぐ反映され、文書全体を検証し直します（再起動は不要）。
 
-- 保存先は `.env` です（タブの下に場所が出ます）。なければ、自分だけが読める権限で作ります。コメントや、画面にない項目は残します。
+- 保存先は `.env` です（タブの下に場所が出ます。リポジトリで使う場合は直下か `backend/`）。なければ、自分だけが読める権限で作ります。コメントや、画面にない項目は残します。
 - 保存した APIキーは画面に表示しません。「設定済み」かどうかだけが出ます。`.env` の中では暗号化されないので、ファイルを共有しないでください。
 - 環境変数で指定した項目は環境変数が優先されるため、画面からは変えられません。
 - モデルは一覧から選べます。Claude と Gemini は APIキーを入れると、Ollama は起動していれば、使えるモデルを自動で取得します。一覧にないモデルは「モデル名を入力する…」から指定できます。
@@ -80,6 +98,14 @@ cd frontend && npm run dev
 この場合は http://localhost:5173 を開きます（`/api` は Vite が :8000 にプロキシします）。
 
 ブラウザに自動保存した文章は、開いたアドレスごとに別々に保存されます。`./tadasu`（:8000）と開発用（:5173）では、同じ文章は出てきません。
+
+### 配布物を作る
+
+```bash
+./scripts/build_release.sh
+```
+
+`release/` に、画面を同梱した wheel、動作を確かめた依存のバージョン一覧、`install.sh` ができます（公開はしません）。手元で試すときは、`release/` を HTTP で配り、その URL を `TADASU_RELEASE_URL` に入れて `install.sh` を実行します。
 
 ## 文書の保存と読み込み
 
@@ -311,3 +337,15 @@ cd backend && uv run python eval/sciciteval.py prepare
 ```bash
 cd backend && uv run python eval/sciciteval.py run --llm ollama:qwen3:4b-instruct --lang ja
 ```
+
+## ライセンス
+
+Copyright (C) 2026 takuizum
+
+Tadasu は [GNU Affero General Public License v3.0](LICENSE) 以降（AGPL-3.0-or-later）で公開しています。自由に使い、変更し、配れますが、保証はありません。
+
+- Tadasu やその改造版を配るときは、ソースコードも同じライセンスで入手できるようにしてください。改造版をネットワーク越しに他の人に使わせるときも同じです。
+- Tadasu で書いた文章に、このライセンスは及びません。
+- PDF の読み取りに AGPL の [PyMuPDF](https://github.com/pymupdf/PyMuPDF) を使っています。
+- 評価用の `backend/eval/sciciteval_ja.jsonl` は SciCiteVal から作ったもので、CC BY 4.0 です（出典は [backend/eval/README.md](backend/eval/README.md)）。
+- 初回にダウンロードするモデルには、それぞれのライセンスがあります。リランカーの `jina-reranker-v2-base-multilingual` は非商用です。

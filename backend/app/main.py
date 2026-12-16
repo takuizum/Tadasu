@@ -14,7 +14,6 @@ import logging
 import uuid
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request
@@ -24,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 
 from app.config import get_settings
 from app.db.sqlite_store import SqliteStore
+from app.paths import WEB_DIR
 from app.routes_papers import router as papers_router
 from app.routes_settings import router as settings_router
 from app.routes_sources import router as sources_router
@@ -167,9 +167,8 @@ async def stream_check(job_id: str) -> StreamingResponse:
 
 
 # ---- built frontend ---------------------------------------------------------------------
-# `uv run tadasu` builds frontend/dist and serves it from here, so the whole app is one
-# process on one port. Mounted last: /api routes take precedence. In development the Vite
-# dev server (:5173) is used instead and this mount is simply unused.
-FRONTEND_DIST = Path(__file__).resolve().parents[2] / "frontend" / "dist"
-if (FRONTEND_DIST / "index.html").is_file():
-    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="frontend")
+# `tadasu` serves the built page from here (frontend/dist, or the copy inside an installed
+# package), so the whole app is one process on one port. Mounted last: /api
+# routes take precedence. In development the Vite dev server (:5173) is used instead.
+if (WEB_DIR / "index.html").is_file():
+    app.mount("/", StaticFiles(directory=WEB_DIR, html=True), name="frontend")

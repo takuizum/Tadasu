@@ -1,8 +1,10 @@
 [project]
-name = "tadasu-backend"
+name = "tadasu"
 version = "0.1.0"
-description = "Real-time fact-checking backend for Tadasu"
+description = "Local fact-checking editor for manuscripts"
 requires-python = ">=3.11"
+license = "AGPL-3.0-or-later"
+license-files = ["LICENSE"]  # symlink to the one at the repository root
 dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
@@ -20,6 +22,9 @@ dependencies = [
     "huggingface-hub>=0.30",
 ]
 
+[project.urls]
+Repository = "https://github.com/takuizum/Tadasu"
+
 [project.scripts]
 tadasu = "app.cli:main"
 
@@ -35,6 +40,8 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
+# The built page, put there by scripts/build_release.sh (gitignored, absent in development)
+artifacts = ["app/web/**"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
