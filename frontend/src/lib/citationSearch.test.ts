@@ -22,7 +22,7 @@ it("recognizes LaTeX", () => {
 
 it("is offered only for sentences without a citation", () => {
   const claim = (citation_keys: string[]) => ({
-    claim: { id: "c", segment_hash: "h", start: 0, end: 1, text: "x", citation_keys },
+    claim: { id: "c", segment_hash: "h", start: 0, end: 1, text: "x", citation_keys, section_citation: false },
     unverified_reason: null,
   });
   expect(canFindCitations(claim([]))).toBe(true);

@@ -232,8 +232,25 @@ def previous_sentence(claim: Claim, paragraph: str | None) -> str | None:
 
 
 def extract_claims(segment: Segment) -> list[Claim]:
-    if segment.forced:
-        return _forced_claim(segment)
+    return _with_section_citations(
+        _forced_claim(segment) if segment.forced else _sentence_claims(segment), segment
+    )
+
+
+def _with_section_citations(claims: list[Claim], segment: Segment) -> list[Claim]:
+    """Citations under a heading hold for every sentence there that cites nothing itself."""
+    keys = extract_citation_keys(segment.scope or "")
+    if not keys:
+        return claims
+    return [
+        c
+        if c.citation_keys
+        else c.model_copy(update={"citation_keys": keys, "section_citation": True})
+        for c in claims
+    ]
+
+
+def _sentence_claims(segment: Segment) -> list[Claim]:
     claims: list[Claim] = []
     for start, end in split_sentences(segment.text):
         sentence = segment.text[start:end]

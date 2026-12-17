@@ -31,6 +31,9 @@ class Segment(BaseModel):
     text: str
     forced: bool = False
     context: str | None = None
+    # Citations written under the heading the segment is in (frontend lib/sectionCitations.ts):
+    # its sentences without a citation of their own are checked against them
+    scope: str | None = None
 
 
 class CheckRequest(BaseModel):
@@ -43,6 +46,13 @@ class CheckJob(BaseModel):
     job_id: str
 
 
+class CheckProgress(BaseModel):
+    """Claims finished so far in one check, out of all the claims it found."""
+
+    done: int
+    total: int
+
+
 class Claim(BaseModel):
     id: str
     segment_hash: str
@@ -51,6 +61,8 @@ class Claim(BaseModel):
     end: int
     text: str
     citation_keys: list[str] = Field(default_factory=list)
+    # The keys come from under the heading (Segment.scope), not from the sentence
+    section_citation: bool = False
 
 
 class Evidence(BaseModel):

@@ -159,3 +159,17 @@ def test_context_is_the_one_sentence_before():
     assert context_of(Segment(hash="m", text="この手法は残差接続", forced=True)) is None
     long = "あ" * 5000 + "。この手法は残差接続を用いる。"
     assert len(context_of(Segment(hash="h", text=long))) == MAX_CONTEXT_CHARS
+
+
+def test_section_citations_go_to_uncited_sentences_and_selected_spans():
+    text = "水は100度で沸騰する。氷は0度で融ける [@b2]。"
+    claims = extract_claims(Segment(hash="h", text=text, scope="[@a1; @c3]"))
+    assert [(c.citation_keys, c.section_citation) for c in claims] == [
+        (["a1", "c3"], True),
+        (["b2"], False),
+    ]
+    [forced] = extract_claims(Segment(hash="m", text=text[:12], forced=True, scope="[@a1]"))
+    assert forced.citation_keys == ["a1"] and forced.section_citation
+    # Nothing that reads as a citation: no change
+    [plain, _] = extract_claims(Segment(hash="h", text=text, scope="参考文献"))
+    assert plain.citation_keys == [] and not plain.section_citation

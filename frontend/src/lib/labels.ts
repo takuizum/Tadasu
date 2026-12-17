@@ -26,5 +26,6 @@ export function scopeNote(
   const missing = r.missing_citations.length
     ? `。${keyList(r.missing_citations)} は読み込まれていないため使っていません`
     : "";
-  return `照合先: 引用した ${keyList(used)} だけ${missing}`;
+  const where = r.claim.section_citation ? "見出しの下で指定した" : "引用した";
+  return `照合先: ${where} ${keyList(used)} だけ${missing}`;
 }

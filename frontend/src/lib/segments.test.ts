@@ -18,3 +18,13 @@ describe("segmentDocument", () => {
     expect(a.hash).toMatch(/^[0-9a-f]{64}$/);
   });
 });
+
+describe("section citations", () => {
+  it("are sent with each paragraph and change its hash", async () => {
+    const [, plain] = await segmentDocument("## 方法\n\n本文。");
+    const [, cited] = await segmentDocument("## 方法\n[@a1]\n\n本文。");
+    const [, other] = await segmentDocument("## 方法\n[@b2]\n\n本文。");
+    expect([plain.scope, cited.scope]).toEqual([null, "[@a1]"]);
+    expect(new Set([plain.hash, cited.hash, other.hash]).size).toBe(3);
+  });
+});

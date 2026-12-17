@@ -66,7 +66,7 @@ export default function App() {
   const [manual, setManual] = useState<ManualRange[]>(restored.manual);
   // Claim texts the user marked OK; kept across reloads
   const [approved, setApproved] = useState<ReadonlySet<string>>(loadApproved);
-  const { results, sourceDoc, status, error, recheckAll } = useFactCheck(
+  const { results, sourceDoc, status, progress, error, recheckAll } = useFactCheck(
     doc,
     sentenceEnded,
     manual,
@@ -353,6 +353,7 @@ export default function App() {
       )}
       <StatusBar
         status={status}
+        progress={progress}
         error={error}
         results={results}
         approved={approved.size}
