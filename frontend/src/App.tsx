@@ -230,6 +230,7 @@ export default function App() {
       <main className="grid min-h-0 flex-1 grid-cols-[3fr_2fr]">
         <section className="flex min-h-0 flex-col border-r border-slate-200">
           <div className="flex items-center gap-1 border-b border-slate-200 bg-white px-3 py-1 text-xs">
+            <img src="/logo.svg" alt="Tadasu" title="Tadasu" className="mr-1 h-5 w-5 shrink-0" />
             {(
               [
                 ["新規", newDocument],
