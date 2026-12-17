@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, ParamSpec, TypeVar
 
+from app.source_keys import default_key
+
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
 _MAX_TERMS = 24
 
@@ -64,6 +66,7 @@ class PaperMeta:
 class SourceRow:
     id: int
     kind: SourceKind
+    citation_key: str
     title: str
     path: str
     url: str | None
@@ -224,7 +227,23 @@ class SqliteStore:
             """
         )
         self.conn.execute("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT)")
+        # Sources added before they had citation keys
+        for r in self.conn.execute(
+            "SELECT id, kind, path, title FROM papers "
+            "WHERE kind IN ('web', 'pdf') AND citation_key IS NULL"
+        ).fetchall():
+            key = default_key(r["kind"], r["path"], r["title"], self._key_taken)
+            self.conn.execute("UPDATE papers SET citation_key = ? WHERE id = ?", (key, r["id"]))
         self.conn.commit()
+
+    def _key_taken(self, key: str) -> bool:
+        return bool(
+            self.conn.execute(
+                "SELECT 1 FROM papers WHERE citation_key = :k "
+                "UNION SELECT 1 FROM paperpile_library WHERE citation_key = :k",
+                {"k": key},
+            ).fetchone()
+        )
 
     # ---- vectors --------------------------------------------------------------------------
 
@@ -354,10 +373,20 @@ class SqliteStore:
         meta: PaperMeta,
         pages: list[tuple[int, str]],
     ) -> int:
-        """Replace a paper and all its chunks. `pages` is [(page_number, chunk_text), ...]."""
+        """Replace a paper and all its chunks. `pages` is [(page_number, chunk_text), ...].
+
+        Sources added in the app get a citation key, and keep it when they are added again."""
         cur = self.conn.cursor()
+        row = cur.execute(
+            "SELECT id, citation_key FROM papers WHERE path = ?", (meta.path,)
+        ).fetchone()
+        citation_key = meta.citation_key
+        if citation_key is None and meta.kind in USER_SOURCE_KINDS:
+            citation_key = (row and row["citation_key"]) or default_key(
+                meta.kind, meta.path, meta.title, self._key_taken
+            )
         values = (
-            meta.citation_key,
+            citation_key,
             meta.title,
             meta.authors,
             meta.year,
@@ -367,7 +396,6 @@ class SqliteStore:
             meta.doi,
             meta.abstract,
         )
-        row = cur.execute("SELECT id FROM papers WHERE path = ?", (meta.path,)).fetchone()
         if row:
             paper_id = row["id"]
             self._delete_chunks(paper_id)
@@ -391,6 +419,21 @@ class SqliteStore:
             cur.execute("INSERT INTO chunks_fts (rowid, text) VALUES (?, ?)", (cur.lastrowid, text))
         self.conn.commit()
         return paper_id
+
+    @_locked
+    def rename_source(self, source_id: int, citation_key: str) -> bool:
+        """Change the key of a source added in the app. False when the key is in use."""
+        row = self.conn.execute(
+            "SELECT citation_key FROM papers WHERE id = ?", (source_id,)
+        ).fetchone()
+        if row["citation_key"] != citation_key:
+            if self._key_taken(citation_key):
+                return False
+            self.conn.execute(
+                "UPDATE papers SET citation_key = ? WHERE id = ?", (citation_key, source_id)
+            )
+            self.conn.commit()
+        return True
 
     @_locked
     def delete_paperpile(self, citation_key: str, keep: str | None = None) -> int:
@@ -436,7 +479,8 @@ class SqliteStore:
         marks = ",".join("?" * len(kinds))
         rows = self.conn.execute(
             f"""
-            SELECT p.id, p.kind, p.title, p.path, p.url, p.mtime, COUNT(c.id) AS chunks
+            SELECT p.id, p.kind, p.citation_key, p.title, p.path, p.url, p.mtime,
+                COUNT(c.id) AS chunks
             FROM papers p LEFT JOIN chunks c ON c.paper_id = p.id
             WHERE p.kind IN ({marks})
             GROUP BY p.id ORDER BY p.mtime DESC

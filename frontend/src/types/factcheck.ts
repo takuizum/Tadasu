@@ -102,6 +102,8 @@ export type SourceKind = "pdf" | "web";
 export interface SourceInfo {
   id: number;
   kind: SourceKind;
+  /** Cited as [@key], like a paper */
+  citation_key: string;
   title: string;
   url: string | null;
   chunks: number;
