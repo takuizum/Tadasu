@@ -14,6 +14,7 @@ import { createCitationCompletionSource } from "../lib/citations";
 import { styleOf } from "../lib/confidence";
 import type { ManualRange } from "../lib/segments";
 import type { CitationCandidate, PlacedResult } from "../types/factcheck";
+import type { CitationLoader } from "../lib/loadCitations";
 import { renderClaimTooltip } from "./claimTooltip";
 
 export interface EditorHandle {
@@ -48,6 +49,8 @@ interface Props {
   onApply(result: PlacedResult, suggestion: string): void;
   /** ⌘S / Ctrl+S */
   onSave(): void;
+  /** "Load the cited papers" on a hover card */
+  citationLoader: CitationLoader;
 }
 
 const setDecorations = StateEffect.define<DecorationSet>();
@@ -145,6 +148,7 @@ function currentRange(view: EditorView, result: PlacedResult, from: number, to: 
 function claimHover(
   onApprove: (r: PlacedResult) => void,
   onApply: (r: PlacedResult, suggestion: string) => void,
+  loader: CitationLoader,
 ) {
   return hoverTooltip(
   (view, pos, side) => {
@@ -172,6 +176,7 @@ function claimHover(
             onApply({ ...result, ...currentRange(view, result, from, to) }, suggestion);
             view.dispatch({ effects: closeHoverTooltips });
           },
+          loader,
         ),
       }),
     };
@@ -207,13 +212,14 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
     onApprove,
     onApply,
     onSave,
+    citationLoader,
   },
   ref,
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacks = useRef({ onChange, onCursor, onManualChange, onApprove, onApply, onSave });
-  callbacks.current = { onChange, onCursor, onManualChange, onApprove, onApply, onSave };
+  const callbacks = useRef({ onChange, onCursor, onManualChange, onApprove, onApply, onSave, citationLoader });
+  callbacks.current = { onChange, onCursor, onManualChange, onApprove, onApply, onSave, citationLoader };
   const citationsRef = useRef<CitationCandidate[]>(citations);
   citationsRef.current = citations;
 
@@ -233,6 +239,10 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
           claimHover(
             (r) => callbacks.current.onApprove(r),
             (r, suggestion) => callbacks.current.onApply(r, suggestion),
+            {
+              load: (keys) => callbacks.current.citationLoader.load(keys),
+              openSources: () => callbacks.current.citationLoader.openSources(),
+            },
           ),
           // Above basicSetup's keymaps so the browser's own ⌘S never fires
           Prec.high(

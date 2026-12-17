@@ -1,3 +1,4 @@
+import { loadCitedPapers, outcomeMessage, type CitationLoader } from "./lib/loadCitations";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorPane, type EditorHandle } from "./components/EditorPane";
 import { InspectorPane } from "./components/InspectorPane";
@@ -198,6 +199,18 @@ export default function App() {
     retry();
   }, [reloadCitations, retry]);
 
+  const citationLoader = useMemo<CitationLoader>(
+    () => ({
+      load: async (keys) => {
+        const outcome = await loadCitedPapers(keys);
+        if (outcome.added.length) onSourcesChanged();
+        return outcomeMessage(outcome);
+      },
+      openSources: () => setTab("sources"),
+    }),
+    [onSourcesChanged],
+  );
+
   const visible = useMemo(() => {
     // Results are only positionally accurate for sourceDoc; cursor filtering is best effort
     const listed = showAll
@@ -267,6 +280,7 @@ export default function App() {
             onApprove={approve}
             onApply={onApply}
             onSave={onSave}
+            citationLoader={citationLoader}
           />
           </div>
         </section>
@@ -315,6 +329,7 @@ export default function App() {
                 onSelect={(r) => setActiveId(r.claim.id)}
                 onApply={onApply}
                 onApprove={approve}
+                citationLoader={citationLoader}
               />
             ) : tab === "review" ? (
               <ReviewPanel
