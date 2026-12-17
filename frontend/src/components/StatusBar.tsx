@@ -1,11 +1,12 @@
 import type { CheckStatus } from "../hooks/useFactCheck";
 import { kindOf, LEVELS, type Level, UNRATED, type UnratedKind } from "../lib/confidence";
-import type { PlacedResult } from "../types/factcheck";
+import type { CheckProgress, PlacedResult } from "../types/factcheck";
 
 export type Scope = "cursor" | "all";
 
 interface Props {
   status: CheckStatus;
+  progress: CheckProgress | null;
   error: string | null;
   /** All current results */
   results: PlacedResult[];
@@ -22,6 +23,7 @@ interface Props {
 
 export function StatusBar({
   status,
+  progress,
   error,
   results,
   approved,
@@ -48,7 +50,8 @@ export function StatusBar({
   return (
     <footer className="flex items-center gap-4 border-t border-slate-200 bg-slate-50 px-3 py-1 text-xs text-slate-600">
       <span className={status === "error" ? undefined : "shrink-0 whitespace-nowrap"}>
-        {status === "checking" && "⏳ 検証中…"}
+        {status === "checking" &&
+          (progress ? `⏳ 検証中… ${progress.done} / ${progress.total} 文` : "⏳ 検証中…")}
         {status === "idle" && "✓ 待機中"}
         {status === "error" && <span className="text-red-600">⚠ {error}</span>}
       </span>

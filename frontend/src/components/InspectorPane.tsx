@@ -4,8 +4,10 @@ import { PRIORITY_LABEL, REVIEW_LABEL, REVIEW_NOTE, scopeNote, STATUS_LABEL } fr
 import type { PlacedResult } from "../types/factcheck";
 import { canFindCitations, type CitationSearch } from "../lib/citationSearch";
 import { safeHref } from "../lib/safeUrl";
+import type { CitationLoader } from "../lib/loadCitations";
 import { canSuggest } from "../lib/suggestion";
 import { CitationBox } from "./CitationBox";
+import { CitationLoadBox } from "./CitationLoadBox";
 import { SuggestionBox } from "./SuggestionBox";
 
 interface Props {
@@ -24,6 +26,7 @@ interface Props {
   onSelect(result: PlacedResult): void;
   onApply(result: PlacedResult, suggestion: string): void;
   onApprove(result: PlacedResult): void;
+  citationLoader: CitationLoader;
 }
 
 export function InspectorPane(props: Props) {
@@ -61,6 +64,7 @@ function ResultList({
   autoCite,
   citationSearch,
   onCite,
+  citationLoader,
 }: Props) {
   return (
     <ul className="space-y-3">
@@ -111,6 +115,7 @@ function ResultList({
             <p className="mb-2 text-slate-800">{r.claim.text}</p>
             <p className="mb-2 text-xs text-slate-600">{r.rationale}</p>
             {scopeNote(r) && <p className="mb-2 text-xs text-slate-400">{scopeNote(r)}</p>}
+            <CitationLoadBox result={r} loader={citationLoader} />
             {r.needs_review && (
               <p className="mb-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">{REVIEW_NOTE}</p>
             )}

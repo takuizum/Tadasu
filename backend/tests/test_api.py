@@ -19,7 +19,20 @@ def test_check_streams_results_then_done(client):
     body = {"segments": [{"hash": "s1", "text": text}]}
     job_id = client.post("/api/check", json=body).json()["job_id"]
     events = read_events(client, job_id)
-    assert [e for e, _ in events] == ["result", "result", "done"]
+    # How many claims are finished: 0 first, then after each result
+    assert [e for e, _ in events] == [
+        "progress",
+        "result",
+        "progress",
+        "result",
+        "progress",
+        "done",
+    ]
+    assert [d for e, d in events if e == "progress"] == [
+        {"done": 0, "total": 2},
+        {"done": 1, "total": 2},
+        {"done": 2, "total": 2},
+    ]
     starts = sorted(d["claim"]["start"] for e, d in events if e == "result")
     assert starts == [0, 12]
     assert all(d["status"] == "unverified" for e, d in events if e == "result")

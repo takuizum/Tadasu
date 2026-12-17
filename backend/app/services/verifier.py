@@ -364,11 +364,12 @@ class Verifier:
     def citations_not_loaded(self, claim: Claim) -> VerificationResult:
         """Other papers are no substitute: the author says where the claim comes from."""
         keys = "、".join(f"@{k}" for k in claim.citation_keys)
+        cited = "見出しの下で指定した文献" if claim.section_citation else "引用している文献"
         result = self._unverified(
             claim,
             [],
             "citation_missing",
-            f"引用している文献（{keys}）が資料に読み込まれていないため、照合していません。"
+            f"{cited}（{keys}）が資料に読み込まれていないため、照合していません。"
             "「資料」タブで読み込むか、引用キーを確かめてください。",
             0,
         )
