@@ -6,6 +6,8 @@ import httpx
 import pymupdf
 import pytest
 
+from app.db.sqlite_store import PaperMeta, SqliteStore
+from app.services.claim_extractor import extract_citation_keys
 from app.services.sources import SourceError, fetch_url, pdf_to_source
 
 PDF = {"Content-Type": "application/pdf"}
@@ -154,7 +156,63 @@ def test_upload_rejects_non_pdf(client):
 
 
 def test_paperpile_papers_cannot_be_deleted_via_api(client):
-    from app.db.sqlite_store import PaperMeta
-
     pid = client.app.state.store.upsert_paper(PaperMeta(path="/p.pdf", title="P"), [(1, "abc")])
     assert client.delete(f"/api/sources/{pid}").status_code == 404
+
+
+# ---- citing added sources -------------------------------------------------------------------
+
+
+def test_an_added_source_can_be_cited(client):
+    client.app.state.http = mock_client(ROUTES)
+    web = client.post("/api/sources/url", json={"url": "https://ex.jp/boil"}).json()
+    data = pdf_bytes("Mount Fuji is the highest mountain of Japan.")
+    pdf = client.post("/api/sources/pdf?filename=Fuji.pdf", content=data, headers=PDF).json()
+    assert web["citation_key"].startswith("web-ex-") and pdf["citation_key"].startswith("pdf-fuji-")
+    offered = {c["citation_key"] for c in client.get("/api/papers/citations").json()}
+    assert {web["citation_key"], pdf["citation_key"]} <= offered
+
+    text = "富士山の山頂では水はおよそ87度で沸騰する"
+    for source in (web, pdf):  # only the cited one, also when the other fits better
+        key = source["citation_key"]
+        [result] = check(client, f"{text} [@{key}]。")
+        assert result["claim"]["citation_keys"] == [key]
+        assert {e["citation_key"] for e in result["evidence"]} == {key}
+
+
+def test_the_key_of_an_added_source_can_be_changed(client):
+    client.app.state.http = mock_client(ROUTES)
+    src = client.post("/api/sources/url", json={"url": "https://ex.jp/boil"}).json()
+    store = client.app.state.store
+    paper = store.upsert_paper(
+        PaperMeta(path="/p.pdf", title="P", citation_key="Smith2020"), [(1, "abc")]
+    )
+
+    def rename(key, source_id=src["id"]):
+        return client.put(f"/api/sources/{source_id}/key", json={"citation_key": key})
+
+    assert rename(" @MHLW2024 ").json()["citation_key"] == "MHLW2024"
+    assert rename("MHLW2024").status_code == 200
+    assert rename("Smith2020").status_code == 409  # a Paperpile paper
+    assert [rename(k).status_code for k in ("", "a b", "a]", "厚労省2024", "a" * 81)] == [422] * 5
+    assert rename("X1", paper).status_code == 404
+    # Adding the page again updates the text, not the key
+    again = client.post("/api/sources/url", json={"url": "https://ex.jp/boil"}).json()
+    assert (again["id"], again["citation_key"]) == (src["id"], "MHLW2024")
+
+
+def test_sources_from_before_keys_get_one(tmp_path):
+    store = SqliteStore(tmp_path / "a.sqlite3")
+    for path in ("https://www.mhlw.go.jp/a", "https://www.mhlw.go.jp/b"):
+        store.upsert_paper(PaperMeta(path=path, title="資料", kind="web"), [(0, "本文")])
+    store.upsert_paper(PaperMeta(path="/s/1.pdf", title="年次報告", kind="pdf"), [(1, "本文")])
+    store.upsert_paper(PaperMeta(path="/p.pdf", title="P"), [(1, "本文")])
+    store.conn.execute("UPDATE papers SET citation_key = NULL")
+    store.conn.commit()
+    store.close()
+
+    store = SqliteStore(tmp_path / "a.sqlite3")
+    keys = [s.citation_key for s in store.list_sources()]
+    assert len(set(keys)) == 3 and all(extract_citation_keys(f"[@{k}]") == [k] for k in keys)
+    assert sorted(k.rsplit("-", 1)[0] for k in keys) == ["pdf", "web-mhlw", "web-mhlw"]
+    assert store.get_paper("/p.pdf").citation_key is None  # the indexer decides for papers

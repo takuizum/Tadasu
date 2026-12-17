@@ -4,6 +4,7 @@ import {
   deleteSource,
   getPaperpileStatus,
   listSources,
+  setSourceKey,
   syncPaperpile,
   uploadPdfSource,
 } from "../lib/api";
@@ -11,6 +12,7 @@ import type { PaperpileStatus, SourceInfo } from "../types/factcheck";
 import { safeHref } from "../lib/safeUrl";
 import { CitationHelp } from "./CitationHelp";
 import { PaperpileLibraryBox } from "./PaperpileLibraryBox";
+import { SourceKey } from "./SourceKey";
 
 interface Props {
   /** For the papers cited in it */
@@ -157,7 +159,7 @@ export function SourcesPanel({ doc = "", onChanged, hidePaperpile = false }: Pro
       {!hidePaperpile && <CitationHelp />}
 
       <p className="text-xs text-slate-500">
-        追加したWebページやPDFは、Paperpileの論文と同じように、引用のない文の根拠として検索されます。
+        追加したWebページやPDFには引用キーが付き、Paperpileの論文と同じように引用できます。引用のない文では、ほかの資料と一緒に検索します。
       </p>
 
       <form onSubmit={onAddUrl} className="flex gap-2">
@@ -220,6 +222,11 @@ export function SourcesPanel({ doc = "", onChanged, hidePaperpile = false }: Pro
                 <div className="text-xs text-slate-500">
                   {new Date(s.added_at * 1000).toLocaleString("ja-JP")} ・ {s.chunks} 区画
                 </div>
+                <SourceKey
+                  citationKey={s.citation_key}
+                  disabled={busy !== null}
+                  onRename={(key) => run("引用キーを変更中…", () => setSourceKey(s.id, key))}
+                />
               </div>
               <button
                 type="button"

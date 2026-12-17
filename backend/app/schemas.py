@@ -112,9 +112,14 @@ class AddUrlRequest(BaseModel):
     url: str
 
 
+class SourceKeyRequest(BaseModel):
+    citation_key: str
+
+
 class SourceInfo(BaseModel):
     id: int
     kind: SourceKind
+    citation_key: str  # cited as [@key], like a paper
     title: str
     url: str | None = None
     chunks: int

@@ -55,6 +55,13 @@ export const uploadPdfSource = (file: File) =>
     body: file,
   });
 
+export const setSourceKey = (id: number, citation_key: string) =>
+  request<SourceInfo>(`/api/sources/${id}/key`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ citation_key }),
+  });
+
 export const deleteSource = (id: number) =>
   request<void>(`/api/sources/${id}`, { method: "DELETE" });
 
