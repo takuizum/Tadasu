@@ -1,7 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ResultCache } from "../lib/resultCache";
 import { type DocSegment, type ManualRange, manualSegments, segmentDocument } from "../lib/segments";
-import type { CheckJob, CheckRequest, PlacedResult, VerificationResult } from "../types/factcheck";
+import type {
+  CheckJob,
+  CheckProgress,
+  CheckRequest,
+  PlacedResult,
+  VerificationResult,
+} from "../types/factcheck";
 
 export type CheckStatus = "idle" | "checking" | "error";
 
@@ -11,6 +17,8 @@ export interface FactCheckState {
   /** The exact document text `results` positions refer to. */
   sourceDoc: string;
   status: CheckStatus;
+  /** Sentences finished in the running check; null until the server has counted them */
+  progress: CheckProgress | null;
   error: string | null;
 }
 
@@ -44,6 +52,7 @@ export function useFactCheck(
     results: [],
     sourceDoc: "",
     status: "idle",
+    progress: null,
     error: null,
   });
 
@@ -75,23 +84,26 @@ export function useFactCheck(
       };
 
       const todo = cache.pending(segments);
-      if (todo.length === 0) return publish({ status: "idle", error: null });
-      publish({ status: "checking", error: null });
+      if (todo.length === 0) return publish({ status: "idle", progress: null, error: null });
+      publish({ status: "checking", progress: null, error: null });
 
       const hashes = todo.map((s) => s.hash);
       inflightRef.current = hashes;
       const fail = (message: string) => {
         if (runId !== runIdRef.current) return;
         cancelStream();
-        publish({ status: "error", error: message });
+        publish({ status: "error", progress: null, error: message });
       };
 
       let job: CheckJob;
       try {
         const body: CheckRequest = {
-          segments: todo.map(({ hash, text, forced, context }) =>
-            forced ? { hash, text, forced, context: context ?? null } : { hash, text },
-          ),
+          segments: todo.map(({ hash, text, forced, context, scope }) => ({
+            hash,
+            text,
+            ...(forced && { forced, context: context ?? null }),
+            ...(scope && { scope }),
+          })),
           skip: [...inputs.current.approved],
         };
         const res = await fetch("/api/check", {
@@ -112,12 +124,16 @@ export function useFactCheck(
         cache.add(JSON.parse((e as MessageEvent).data) as VerificationResult);
         publish();
       });
+      es.addEventListener("progress", (e) => {
+        const progress = JSON.parse((e as MessageEvent).data) as CheckProgress;
+        setState((s) => ({ ...s, progress }));
+      });
       es.addEventListener("done", () => {
         cache.markComplete(hashes);
         inflightRef.current = [];
         es.close();
         esRef.current = null;
-        publish({ status: "idle" });
+        publish({ status: "idle", progress: null });
       });
       // Fires for both server-sent `event: error` (has data) and connection failures.
       // Never let EventSource auto-reconnect: the job is consumed on first GET.

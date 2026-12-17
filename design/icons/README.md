@@ -1,6 +1,6 @@
 # アプリアイコンの候補
 
-まだどちらを使うか決めていない。決まったら `frontend/public/` に置いて `index.html` から読む。
+**B を使う。** ブラウザのタブには `b-tadasu-kanji-32.svg` を `frontend/public/favicon.svg` として、画面左上と README には `b-tadasu-kanji.svg`（画面は `frontend/public/logo.svg` にコピー）を使う。変えるときは、こちらと `frontend/public/` の両方を直す。
 
 | 案 | 大きいサイズ | 32px 用 | 16px 用 |
 | --- | --- | --- | --- |

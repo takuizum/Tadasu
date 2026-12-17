@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator, Collection
 
-from app.schemas import Claim, Segment, VerificationResult
+from app.schemas import CheckProgress, Claim, Segment, VerificationResult
 from app.services.claim_extractor import extract_claims, previous_sentence
 from app.services.retriever import Retriever
 from app.services.verifier import Verifier
@@ -18,8 +18,9 @@ class Pipeline:
         self.max_concurrency = max_concurrency
 
     async def run(
-        self, segments: list[Segment], skip: Collection[str] = ()
-    ) -> AsyncIterator[VerificationResult]:
+        self, segments: list[Segment], skip: Collection[str] = (), progress: bool = False
+    ) -> AsyncIterator[VerificationResult | CheckProgress]:
+        """`progress`: also yield how many claims are finished, first 0 and then after each."""
         approved = {t.strip() for t in skip}
         claims = [
             c for seg in segments for c in extract_claims(seg) if c.text.strip() not in approved
@@ -51,12 +52,16 @@ class Pipeline:
                 await queue.put(None)
 
         tasks = [asyncio.create_task(check(c)) for c in claims]
-        remaining = len(tasks)
+        remaining = total = len(tasks)
+        if progress:
+            yield CheckProgress(done=0, total=total)
         try:
             while remaining > 0:
                 item = await queue.get()
                 if item is None:
                     remaining -= 1
+                    if progress:
+                        yield CheckProgress(done=total - remaining, total=total)
                 elif isinstance(item, BaseException):
                     raise item
                 else:

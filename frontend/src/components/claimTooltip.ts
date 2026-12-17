@@ -1,6 +1,7 @@
 import { suggest } from "../lib/api";
 import { formatProbability, styleOf } from "../lib/confidence";
 import { REVIEW_LABEL, reviewNote, scopeNote, STATUS_LABEL } from "../lib/labels";
+import { LOADED_NOTE, loadLabel, unloadedKeys, type CitationLoader } from "../lib/loadCitations";
 import { canSuggest, suggestRequest } from "../lib/suggestion";
 import type { VerificationResult } from "../types/factcheck";
 
@@ -58,11 +59,42 @@ function suggestionBox(r: VerificationResult, onApply: (suggestion: string) => v
   return box;
 }
 
+/** The same as CitationLoadBox.tsx, without React */
+function loadBox(keys: string[], loader: CitationLoader): HTMLElement {
+  const box = el("div", "space-y-1");
+  const ask = button(
+    "rounded border border-blue-300 px-2 py-0.5 text-blue-700 hover:bg-blue-50 disabled:opacity-50",
+    loadLabel(keys),
+    async () => {
+      ask.disabled = true;
+      ask.textContent = "読み込み中…";
+      let message: string | null;
+      try {
+        message = await loader.load(keys);
+      } catch (e) {
+        message = (e as Error).message;
+      }
+      if (message === null) {
+        box.replaceChildren(el("p", "text-slate-500", LOADED_NOTE));
+        return;
+      }
+      ask.disabled = false;
+      ask.textContent = loadLabel(keys);
+      const note = el("p", "text-slate-600", `${message} `);
+      note.append(button("text-blue-600 underline", "「資料」タブを開く", loader.openSources));
+      box.replaceChildren(ask, note);
+    },
+  );
+  box.append(ask);
+  return box;
+}
+
 /** Hover card shown over a highlighted claim in the editor. */
 export function renderClaimTooltip(
   r: VerificationResult,
   onApprove?: () => void,
   onApply?: (suggestion: string) => void,
+  loader?: CitationLoader,
 ): HTMLElement {
   const style = styleOf(r);
   const root = el(
@@ -91,6 +123,8 @@ export function renderClaimTooltip(
   root.append(el("p", "leading-relaxed", r.rationale));
   const scope = scopeNote(r);
   if (scope) root.append(el("p", "text-slate-400", scope));
+  const unloaded = unloadedKeys(r);
+  if (loader && unloaded.length) root.append(loadBox(unloaded, loader));
 
   const review = reviewNote(r);
   if (review) {

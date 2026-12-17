@@ -3,7 +3,7 @@ import type { VerificationResult } from "../types/factcheck";
 import { ResultCache } from "./resultCache";
 
 const result = (hash: string, start: number, end: number): VerificationResult => ({
-  claim: { id: `${hash}:${start}`, segment_hash: hash, start, end, text: "x", citation_keys: [] },
+  claim: { id: `${hash}:${start}`, segment_hash: hash, start, end, text: "x", citation_keys: [], section_citation: false },
   status: "unverified",
   rewrite_priority: 0,
   rationale: "",

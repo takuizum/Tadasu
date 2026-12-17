@@ -2,7 +2,8 @@
 
 Flow (EventSource can only GET, so a check is two requests):
     POST /api/check            body: CheckRequest  → {"job_id": ...}
-    GET  /api/check/{job_id}/stream                → SSE: `result`* then `done` (or `error`)
+    GET  /api/check/{job_id}/stream                → SSE: `progress` / `result`* then `done`
+                                                     (or `error`)
 The pipeline runs inside the stream, so closing the EventSource cancels the work.
 """
 
@@ -31,6 +32,7 @@ from app.routes_sources import router as sources_router
 from app.runtime import start_services, stop_background
 from app.schemas import (
     CheckJob,
+    CheckProgress,
     CheckRequest,
     CitationSearchRequest,
     CitationSearchResponse,
@@ -173,8 +175,9 @@ async def stream_check(job_id: str) -> StreamingResponse:
 
     async def events() -> AsyncIterator[str]:
         try:
-            async for result in pipeline.run(req.segments, req.skip):
-                yield _sse("result", result.model_dump_json())
+            async for item in pipeline.run(req.segments, req.skip, progress=True):
+                event = "progress" if isinstance(item, CheckProgress) else "result"
+                yield _sse(event, item.model_dump_json())
             yield _sse("done", "{}")
         except Exception as e:  # surface pipeline failures to the client instead of hanging
             yield _sse("error", json.dumps({"message": str(e)}))

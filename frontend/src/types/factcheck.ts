@@ -13,6 +13,8 @@ export interface Segment {
   forced?: boolean;
   /** Paragraph around a forced span, given to the verifier */
   context?: string | null;
+  /** Citations under the heading the segment is in: for its sentences without their own */
+  scope?: string | null;
 }
 
 export interface CheckRequest {
@@ -25,6 +27,12 @@ export interface CheckJob {
   job_id: string;
 }
 
+/** Claims finished so far in one check, out of all the claims it found */
+export interface CheckProgress {
+  done: number;
+  total: number;
+}
+
 export interface Claim {
   id: string;
   segment_hash: string;
@@ -33,6 +41,8 @@ export interface Claim {
   end: number;
   text: string;
   citation_keys: string[];
+  /** The keys come from under the heading, not from the sentence */
+  section_citation: boolean;
 }
 
 export interface Evidence {

@@ -114,7 +114,7 @@ def test_weaker_matches_are_used_only_when_nothing_else_is_found():
 # ---- citations -----------------------------------------------------------------------------
 
 
-def check(text, llm=None, search=None):
+def check(text, llm=None, search=None, scope=None):
     """Two papers about boiling water; only "a1" and "b1" can be cited."""
     store = SqliteStore(":memory:")
     for key, body in (("a1", "水は1気圧では100度で沸騰する。"), ("b1", "コーヒーの淹れ方。")):
@@ -127,7 +127,7 @@ def check(text, llm=None, search=None):
     pipeline = Pipeline(retriever, Verifier(settings, llm), 1)
 
     async def go():
-        return [r async for r in pipeline.run([Segment(hash="h", text=text)])]
+        return [r async for r in pipeline.run([Segment(hash="h", text=text, scope=scope)])]
 
     [result] = asyncio.run(go())
     return result, llm.prompts
@@ -157,3 +157,19 @@ def test_the_loaded_one_of_two_cited_papers_is_used():
     result, prompts = check("水は1気圧では100度で沸騰する [@x9; @a1]。")
     assert result.status == "supported" and len(prompts) == 1
     assert result.missing_citations == ["x9"]
+
+
+def test_citations_under_a_heading_hold_for_sentences_without_their_own():
+    result, prompts = check("水は1気圧では100度で沸騰する。", scope="[@b1]")
+    assert {e.citation_key for e in result.evidence} == {"b1"}
+    assert result.claim.citation_keys == ["b1"] and result.claim.section_citation
+    assert "a1" not in prompts[0]
+    # A sentence's own citation comes first
+    result, _ = check("水は1気圧では100度で沸騰する [@a1]。", scope="[@b1]")
+    assert result.claim.citation_keys == ["a1"] and not result.claim.section_citation
+
+
+def test_citations_under_a_heading_that_are_not_loaded():
+    result, prompts = check("水は1気圧では100度で沸騰する。", scope="\\cite{x9}")
+    assert result.unverified_reason == "citation_missing" and prompts == []
+    assert "見出しの下で指定した文献（@x9）" in result.rationale

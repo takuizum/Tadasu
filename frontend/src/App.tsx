@@ -1,3 +1,4 @@
+import { loadCitedPapers, outcomeMessage, type CitationLoader } from "./lib/loadCitations";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { EditorPane, type EditorHandle } from "./components/EditorPane";
 import { InspectorPane } from "./components/InspectorPane";
@@ -66,7 +67,7 @@ export default function App() {
   const [manual, setManual] = useState<ManualRange[]>(restored.manual);
   // Claim texts the user marked OK; kept across reloads
   const [approved, setApproved] = useState<ReadonlySet<string>>(loadApproved);
-  const { results, sourceDoc, status, error, recheckAll } = useFactCheck(
+  const { results, sourceDoc, status, progress, error, recheckAll } = useFactCheck(
     doc,
     sentenceEnded,
     manual,
@@ -198,6 +199,18 @@ export default function App() {
     retry();
   }, [reloadCitations, retry]);
 
+  const citationLoader = useMemo<CitationLoader>(
+    () => ({
+      load: async (keys) => {
+        const outcome = await loadCitedPapers(keys);
+        if (outcome.added.length) onSourcesChanged();
+        return outcomeMessage(outcome);
+      },
+      openSources: () => setTab("sources"),
+    }),
+    [onSourcesChanged],
+  );
+
   const visible = useMemo(() => {
     // Results are only positionally accurate for sourceDoc; cursor filtering is best effort
     const listed = showAll
@@ -217,6 +230,7 @@ export default function App() {
       <main className="grid min-h-0 flex-1 grid-cols-[3fr_2fr]">
         <section className="flex min-h-0 flex-col border-r border-slate-200">
           <div className="flex items-center gap-1 border-b border-slate-200 bg-white px-3 py-1 text-xs">
+            <img src="/logo.svg" alt="Tadasu" title="Tadasu" className="mr-1 h-5 w-5 shrink-0" />
             {(
               [
                 ["新規", newDocument],
@@ -267,6 +281,7 @@ export default function App() {
             onApprove={approve}
             onApply={onApply}
             onSave={onSave}
+            citationLoader={citationLoader}
           />
           </div>
         </section>
@@ -315,6 +330,7 @@ export default function App() {
                 onSelect={(r) => setActiveId(r.claim.id)}
                 onApply={onApply}
                 onApprove={approve}
+                citationLoader={citationLoader}
               />
             ) : tab === "review" ? (
               <ReviewPanel
@@ -353,6 +369,7 @@ export default function App() {
       )}
       <StatusBar
         status={status}
+        progress={progress}
         error={error}
         results={results}
         approved={approved.size}
