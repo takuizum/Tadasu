@@ -108,7 +108,15 @@ def prepare() -> None:
     print(len(sample), dict(count), Counter((x["split"], x["twist"]) for x in sample))
 
 
-async def run(app: Path, llm: str, lang: str, limit: int | None, out: Path) -> None:
+async def run(
+    app: Path,
+    llm: str,
+    lang: str,
+    limit: int | None,
+    out: Path,
+    split: str | None = None,
+    cited: bool = False,
+) -> None:
     sys.path.insert(0, str(app))
     from app.config import Settings
     from app.schemas import Claim, Evidence
@@ -124,13 +132,21 @@ async def run(app: Path, llm: str, lang: str, limit: int | None, out: Path) -> N
     except ImportError:  # a version without the double check
         nli = None
     verifier = Verifier(settings, **({"nli": nli} if nli else {}))
-    sample = [json.loads(line) for line in SAMPLE.read_text().splitlines()][:limit]
+    sample = [json.loads(line) for line in SAMPLE.read_text().splitlines()]
+    sample = [x for x in sample if split in (None, x["split"])][:limit]
     ja = {x["id"]: x["claim"] for x in map(json.loads, JA.read_text().splitlines())}
     rows = []
     for n, x in enumerate(sample):
         text = ja[x["id"]] if lang == "ja" else x["claim"]
-        claim = Claim(id=x["id"], segment_hash="eval", text=text, start=0, end=len(text))
-        evidence = [Evidence(source="local", title="", snippet=t) for t in x["evidence"]]
+        # --cited: the claim cites the paper the evidence comes from, as in the dataset
+        keys = ["src"] if cited else []
+        claim = Claim(
+            id=x["id"], segment_hash="eval", text=text, start=0, end=len(text), citation_keys=keys
+        )
+        evidence = [
+            Evidence(source="local", title="", snippet=t, citation_key=keys[0] if keys else None)
+            for t in x["evidence"]
+        ]
         t0 = time.perf_counter()
         r = await verifier.verify(claim, evidence)
         rows.append(
@@ -153,9 +169,9 @@ async def run(app: Path, llm: str, lang: str, limit: int | None, out: Path) -> N
 def report(files: list[Path]) -> None:
     print(
         "| 実行 | 分割 | 正しい文: 裏付けあり | 正しい文に色 | 誤り: 色が付く | ＋要確認 "
-        "| 正しい文に要確認 | 無関係: 未評価 | 失敗 | 秒/件 |"
+        "| 正しい文に要確認 | 無関係: 未評価 | 無関係: 要確認 | 失敗 | 秒/件 |"
     )
-    print("|---|---|---|---|---|---|---|---|---|---|")
+    print("|---|---|---|---|---|---|---|---|---|---|---|")
     for f in files:
         rows = [json.loads(line) for line in f.read_text().splitlines()]
         for split in ("dev", "test"):
@@ -180,10 +196,34 @@ def report(files: list[Path]) -> None:
                 rate("Incorrect", lambda x: flagged(x) or x["needs_review"]),
                 rate("Correct", lambda x: x["needs_review"]),
                 rate("Unrelated", lambda x: x["status"] == "unverified"),
+                rate("Unrelated", lambda x: x["needs_review"]),
                 str(sum(x["failed"] for x in part)),
                 f"{sum(x['seconds'] for x in part) / len(part):.1f}",
             ]
             print(f"| {f.stem} | {split} | " + " | ".join(cells) + " |")
+    calibration(files)
+
+
+def calibration(files: list[Path]) -> None:
+    """How well the number itself separates correct from incorrect claims (unrelated left out).
+
+    Brier: mean squared error against 1 (correct) / 0 (incorrect), "no number" counted as 0.5.
+    AUROC: chance that a correct claim gets a higher number than an incorrect one."""
+    print("\n| 実行 | 分割 | Brier | AUROC | 確率なし |")
+    print("|---|---|---|---|---|")
+    for f in files:
+        rows = [json.loads(line) for line in f.read_text().splitlines()]
+        for split in ("dev", "test"):
+            part = [x for x in rows if x["split"] == split and x["label"] != "Unrelated"]
+            if not part:
+                continue
+            truth = [(x["probability"], x["label"] == "Correct") for x in part]
+            brier = sum(((0.5 if p is None else p) - t) ** 2 for p, t in truth) / len(truth)
+            pos = [0.5 if p is None else p for p, t in truth if t]
+            neg = [0.5 if p is None else p for p, t in truth if not t]
+            auc = sum((a > b) + 0.5 * (a == b) for a in pos for b in neg) / (len(pos) * len(neg))
+            none = sum(p is None for p, _ in truth)
+            print(f"| {f.stem} | {split} | {brier:.3f} | {auc:.3f} | {none}/{len(truth)} |")
 
 
 if __name__ == "__main__":
@@ -195,12 +235,15 @@ if __name__ == "__main__":
     p.add_argument("--lang", choices=["en", "ja"], default="ja")
     p.add_argument("--app", type=Path, default=Path(__file__).resolve().parents[1])
     p.add_argument("--limit", type=int)
+    p.add_argument("--split", choices=["dev", "test"], help="only this half")
+    p.add_argument("--cited", action="store_true", help="claims cite the evidence's paper")
     p.add_argument("--out", type=Path, default=DATA / "result.jsonl")
     sub.add_parser("report").add_argument("files", type=Path, nargs="+")
     args = ap.parse_args()
     if args.command == "prepare":
         prepare()
     elif args.command == "run":
-        asyncio.run(run(args.app, args.llm, args.lang, args.limit, args.out))
+        a = args
+        asyncio.run(run(a.app, a.llm, a.lang, a.limit, a.out, a.split, a.cited))
     else:
         report(args.files)

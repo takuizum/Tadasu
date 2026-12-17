@@ -14,6 +14,10 @@ With NLI_CHECK on, a small NLI model re-reads every "supported" verdict (service
 it disagrees, the claim goes to the strict model as if flagged by Stage 1; with no second
 model left to ask, the result is marked `needs_review`.
 
+A claim that cites a paper and is judged "unverified" against that paper is also marked
+`needs_review` (and goes to the strict model): "the cited paper does not say this" is for the
+author to check, unlike "nothing relevant was found" for a claim without a citation.
+
 Successful verdicts are cached in SQLite, keyed by everything the LLM was given (see
 `build_cache_key`). The context sent with a claim is only the sentence before it, so editing a
 sentence re-checks that sentence and the next one, not the rest of the paragraph.
@@ -28,7 +32,7 @@ import re
 from collections.abc import AsyncIterator
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings
 from app.db.sqlite_store import SqliteStore
@@ -48,14 +52,22 @@ class VerdictOutput(BaseModel):
     separate question, asked only when the user wants one (services/rewriter.py).
     """
 
-    # First on purpose: the model compares both sides, then commits to a verdict and a number
+    # The order is the order the model writes in: it compares both sides first, then commits
+    # to a verdict and, last, a number. Ollama ignores the declared order and writes the keys
+    # alphabetically, so the JSON names must sort in this order too (test_verifier checks it);
+    # hence the alias. Without it the number came first, before any comparison.
+    model_config = ConfigDict(validate_by_name=True, validate_by_alias=True)
+
     rationale: str
     status: Literal["supported", "partially_supported", "contradicted", "unverified"]
-    probability: float = Field(
-        ge=0, le=1, description="Probability (0-1) that the claim is true, given the evidence"
-    )
     supporting_evidence: list[int] = Field(
         description="1-based numbers of the evidence items relied on"
+    )
+    probability: float = Field(
+        alias="truth_probability",
+        ge=0,
+        le=1,
+        description="Probability (0-1) that the claim is true, given the evidence",
     )
 
 
@@ -72,7 +84,7 @@ SYSTEM_PROMPT = """\
 - contradicted: 根拠が主張と矛盾している
 - unverified: 根拠が主張と無関係、または根拠から判断できない
 
-主張が正しい確率（probability、0〜1）: 根拠から見て主張が正しいと思われる確率。目安:
+主張が正しい確率（truth_probability、0〜1）: 根拠から見て主張が正しいと思われる確率。目安:
 - 0.9 以上: 根拠が主張とほぼ同じ内容をはっきり述べている
 - 0.7〜0.9: 根拠から強く支持されるが、表現・条件・範囲に小さな差がある
 - 0.4〜0.6: 一部だけ支持される、または根拠が間接的
@@ -95,8 +107,8 @@ unverified の場合は 0.5 とする。
 出力:
 - rationale: "主張は衝突が「増える」、根拠[1]も「有意に増えた」で、同じ。"
 - status: "supported"
-- probability: 0.97
 - supporting_evidence: [1]
+- truth_probability: 0.97
 
 例2（向きが逆・矛盾）
 主張: 夜間の照明は渡り鳥の衝突を減らす [@Mori2018-aa]。
@@ -104,8 +116,8 @@ unverified の場合は 0.5 とする。
 出力:
 - rationale: "主張は衝突が「減る」、根拠[1]は「有意に増えた」で、向きが逆。"
 - status: "contradicted"
-- probability: 0.03
 - supporting_evidence: [1]
+- truth_probability: 0.03
 
 例3（根拠と無関係）
 主張: 学習率はウォームアップ期間後にステップ数の平方根に反比例して減衰させた。
@@ -113,8 +125,8 @@ unverified の場合は 0.5 とする。
 出力:
 - rationale: "主張は学習率の減衰の話、根拠[1]はバッチ正規化の話で、比べられる記述がない。"
 - status: "unverified"
-- probability: 0.5
 - supporting_evidence: []
+- truth_probability: 0.5
 """
 
 
@@ -300,7 +312,7 @@ class Verifier:
 
             if light_verdict is not None:
                 light_res = self._to_result(claim, evidence, light_verdict)
-                escalate = _needs_strict_escalation(light_verdict)
+                escalate = _needs_strict_escalation(light_verdict) or light_res.needs_review
                 if await self._doubted(claim, evidence, light_verdict):
                     light_res.needs_review = escalate = True
                 yield light_res
@@ -349,7 +361,7 @@ class Verifier:
             yield self._unverified(claim, evidence, "error", msg, 0, error=msg)
             return
         result = self._to_result(claim, evidence, verdict)
-        result.needs_review = await self._doubted(claim, evidence, verdict)
+        result.needs_review = result.needs_review or await self._doubted(claim, evidence, verdict)
         yield result
 
     async def verify(
@@ -412,6 +424,8 @@ class Verifier:
             rationale=renumber(verdict.rationale.strip(), order),
             probability=consistent_probability(verdict.status, verdict.probability),
             unverified_reason="inconclusive" if verdict.status == "unverified" else None,
+            # Evidence comes only from the cited papers (retriever), and they do not settle it
+            needs_review=verdict.status == "unverified" and bool(claim.citation_keys),
             evidence=[evidence[i] for i in order],
             used_evidence=len(used),
         )

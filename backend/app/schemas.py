@@ -97,8 +97,9 @@ class VerificationResult(BaseModel):
     evidence: list[Evidence] = Field(default_factory=list)
     # The first this many items of `evidence` are the ones the verdict relies on
     used_evidence: int = 0
-    # "supported", but the second opinion (services/nli.py) sees a contradiction. Not
-    # highlighted in the editor: it is right about most errors but also doubts correct claims.
+    # "supported", but the second opinion (services/nli.py) sees a contradiction; or the claim
+    # cites papers that do not settle it ("unverified"). Not highlighted in the editor: it is
+    # right about most errors but also doubts correct claims.
     needs_review: bool = False
     # Non-null when verification failed due to an operational/LLM error rather than lack of evidence
     error: str | None = None

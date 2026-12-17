@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { formatProbability, styleOf } from "../lib/confidence";
-import { PRIORITY_LABEL, REVIEW_LABEL, REVIEW_NOTE, scopeNote, STATUS_LABEL } from "../lib/labels";
+import { PRIORITY_LABEL, REVIEW_LABEL, reviewNote, scopeNote, STATUS_LABEL } from "../lib/labels";
 import type { PlacedResult } from "../types/factcheck";
 import { canFindCitations, type CitationSearch } from "../lib/citationSearch";
 import { safeHref } from "../lib/safeUrl";
@@ -116,8 +116,8 @@ function ResultList({
             <p className="mb-2 text-xs text-slate-600">{r.rationale}</p>
             {scopeNote(r) && <p className="mb-2 text-xs text-slate-400">{scopeNote(r)}</p>}
             <CitationLoadBox result={r} loader={citationLoader} />
-            {r.needs_review && (
-              <p className="mb-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">{REVIEW_NOTE}</p>
+            {reviewNote(r) && (
+              <p className="mb-2 rounded bg-amber-50 px-2 py-1 text-xs text-amber-900">{reviewNote(r)}</p>
             )}
 
             {canSuggest(r) && (
