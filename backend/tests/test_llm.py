@@ -68,8 +68,8 @@ def test_anthropic_schema_has_no_unsupported_limits():
     answer = {
         "status": "supported",
         "rationale": "r",
-        "probability": 0.9,
         "supporting_evidence": [1],
+        "truth_probability": 0.9,
     }
     llm = anthropic_llm([{"type": "text", "text": json.dumps(answer)}], "end_turn", seen)
     assert asyncio.run(llm.generate("sys", "q", VerdictOutput)).status == "supported"

@@ -36,6 +36,20 @@ def run(verifier, evidence=EVIDENCE, context=None):
     return asyncio.run(verifier.verify(CLAIM, evidence, context))
 
 
+def test_verdict_keys_sort_in_writing_order():
+    """Ollama writes the keys alphabetically, whatever the schema's order: the number must
+    still come after the comparison it rests on."""
+    keys = list(VerdictOutput.model_json_schema()["properties"])
+    assert keys == sorted(keys)
+    assert keys[0] == "rationale" and keys[-1] == "truth_probability"
+    # The model answers with the alias; the cache stores (and reads back) the field name
+    v = VerdictOutput.model_validate_json(
+        '{"rationale": "r", "status": "supported", "supporting_evidence": [], '
+        '"truth_probability": 0.8}'
+    )
+    assert VerdictOutput.model_validate_json(v.model_dump_json()) == v
+
+
 def test_maps_verdict_and_orders_supporting_evidence_first():
     llm = FakeLLM(
         {
@@ -192,3 +206,31 @@ def test_a_verdict_of_cannot_tell_is_not_reported_as_unjudged(status, reason):
     )
     r = Verifier._to_result(CLAIM, EVIDENCE, verdict)
     assert (r.status, r.unverified_reason) == (status, reason)
+
+
+def test_cited_paper_that_does_not_settle_the_claim_needs_review():
+    """ "The cited paper does not say this" is for the author to check; without a citation,
+    "nothing relevant was found" is not."""
+    unverified = {
+        "rationale": "主張は沸点、根拠は無関係",
+        "status": "unverified",
+        "probability": 0.5,
+        "supporting_evidence": [],
+    }
+    cited = run(Verifier(Settings(), FakeLLM(unverified)))
+    assert cited.needs_review and cited.probability is None
+    uncited = CLAIM.model_copy(update={"citation_keys": []})
+    plain = asyncio.run(Verifier(Settings(), FakeLLM(unverified)).verify(uncited, EVIDENCE))
+    assert not plain.needs_review
+
+    # With two models, the strict one gets a second look, as for a doubted "supported"
+    light = FakeLLM(unverified)
+    strict = FakeLLM({**unverified, "status": "contradicted", "probability": 0.1})
+    light.model, strict.model = "haiku", "sonnet"
+    results = asyncio.run(_collect(Verifier(Settings(), strict, light_llm=light)))
+    assert [r.needs_review for r in results] == [True, False]
+    assert results[-1].status == "contradicted"
+
+
+async def _collect(verifier):
+    return [r async for r in verifier.verify_stream(CLAIM, EVIDENCE)]
