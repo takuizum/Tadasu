@@ -2,8 +2,10 @@ import type { ReactNode } from "react";
 import { formatProbability, styleOf } from "../lib/confidence";
 import { PRIORITY_LABEL, REVIEW_LABEL, REVIEW_NOTE, scopeNote, STATUS_LABEL } from "../lib/labels";
 import type { PlacedResult } from "../types/factcheck";
+import { canFindCitations, type CitationSearch } from "../lib/citationSearch";
 import { safeHref } from "../lib/safeUrl";
 import { canSuggest } from "../lib/suggestion";
+import { CitationBox } from "./CitationBox";
 import { SuggestionBox } from "./SuggestionBox";
 
 interface Props {
@@ -14,14 +16,18 @@ interface Props {
   /** true: also list claims judged likely (not highlighted in the editor) */
   showAll: boolean;
   onShowAllChange(showAll: boolean): void;
+  /** Look for papers to cite for every sentence without a citation, and list them all */
+  autoCite: boolean;
+  onAutoCiteChange(autoCite: boolean): void;
+  citationSearch: CitationSearch;
+  onCite(result: PlacedResult, citationKey: string): void;
   onSelect(result: PlacedResult): void;
   onApply(result: PlacedResult, suggestion: string): void;
   onApprove(result: PlacedResult): void;
 }
 
 export function InspectorPane(props: Props) {
-  const { results, banner, activeId, showAll, onShowAllChange, onSelect, onApply, onApprove } =
-    props;
+  const { results, banner, showAll, onShowAllChange, autoCite, onAutoCiteChange } = props;
   return (
     <div className="space-y-3 p-3">
       {banner}
@@ -29,16 +35,18 @@ export function InspectorPane(props: Props) {
         <input type="checkbox" checked={showAll} onChange={(e) => onShowAllChange(e.target.checked)} />
         確からしい文・判断できない文も表示する（通常は「不確か」「疑わしい」「要確認」と手動検証の文だけ）
       </label>
+      <label className="flex items-center gap-1 text-xs text-slate-600">
+        <input
+          type="checkbox"
+          checked={autoCite}
+          onChange={(e) => onAutoCiteChange(e.target.checked)}
+        />
+        引用のない文に、引用候補を自動で探す（1文につき LLM を最大3回ほど多く呼びます）
+      </label>
       {results.length === 0 ? (
         <p className="text-sm text-slate-500">要確認の文はありません。</p>
       ) : (
-        <ResultList
-          results={results}
-          activeId={activeId}
-          onSelect={onSelect}
-          onApply={onApply}
-          onApprove={onApprove}
-        />
+        <ResultList {...props} />
       )}
     </div>
   );
@@ -50,7 +58,10 @@ function ResultList({
   onSelect,
   onApply,
   onApprove,
-}: Pick<Props, "results" | "activeId" | "onSelect" | "onApply" | "onApprove">) {
+  autoCite,
+  citationSearch,
+  onCite,
+}: Props) {
   return (
     <ul className="space-y-3">
       {results.map((r) => {
@@ -109,6 +120,16 @@ function ResultList({
                 key={`${r.claim.text}\0${r.rationale}`}
                 result={r}
                 onApply={(suggestion) => onApply(r, suggestion)}
+              />
+            )}
+
+            {canFindCitations(r) && (
+              <CitationBox
+                key={`cite\0${r.context ?? ""}\0${r.claim.text}`}
+                result={r}
+                search={citationSearch}
+                auto={autoCite}
+                onCite={(key) => onCite(r, key)}
               />
             )}
 

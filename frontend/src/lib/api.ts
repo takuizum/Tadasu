@@ -1,5 +1,7 @@
 import type {
   CitationCandidate,
+  CitationSearchRequest,
+  CitationSearchResponse,
   ConnectionTarget,
   ConnectionTestResult,
   LLMProvider,
@@ -74,6 +76,13 @@ export const listCitations = () => request<CitationCandidate[]>("/api/papers/cit
 
 export const suggest = (body: SuggestRequest) =>
   request<SuggestResponse>("/api/suggest", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+
+export const findCitations = (body: CitationSearchRequest) =>
+  request<CitationSearchResponse>("/api/cite", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

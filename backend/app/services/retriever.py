@@ -35,6 +35,8 @@ _SNIPPET_CHARS = 1200
 # a wrong claim left without evidence is never questioned
 _RELAX_SIMILARITY = 0.1
 _RELAXED_LIMIT = 3
+# Passages per ranking when choosing papers to cite: one long paper can take many places
+_PAPER_SEARCH_PASSAGES = 100
 _RRF_K = 60  # standard Reciprocal Rank Fusion constant
 
 
@@ -119,15 +121,35 @@ class Retriever:
         """Cited keys without any text to check against: not loaded, or mistyped."""
         return [k for k in claim.citation_keys if not self.store.get_fallback_chunks(k, limit=1)]
 
+    async def _embed(self, queries: list[str]) -> list[list[float]]:
+        if self.vectors and self.vectors.ready:
+            try:
+                return await self.vectors.embed_queries(queries)
+            except Exception as e:  # embedding server down: full-text search still works
+                log.warning("query embedding failed, using full-text only: %s", e)
+        return []
+
+    async def closest_papers(
+        self, claim: Claim, context: str | None, limit: int
+    ) -> list[tuple[str, str]]:
+        """(citation key, title) of the papers with the passages closest to the claim.
+
+        A paper counts by its best passage only, so that long papers get no advantage.
+        """
+        query_vecs = await self._embed(_with_context(claim, context))
+        hits = await asyncio.to_thread(
+            self._ranked, query_text(claim), query_vecs, None, _PAPER_SEARCH_PASSAGES
+        )
+        papers: dict[str, str] = {}
+        for h in hits:
+            if h.citation_key:
+                papers.setdefault(h.citation_key, h.title)
+        return list(papers.items())[:limit]
+
     async def retrieve(self, claim: Claim, context: str | None = None) -> list[Evidence]:
         """`context`: the sentence before the claim. It is never sent to the web search."""
         queries = _with_context(claim, context)
-        query_vecs: list[list[float]] = []
-        if self.vectors and self.vectors.ready:
-            try:
-                query_vecs = await self.vectors.embed_queries(queries)
-            except Exception as e:  # embedding server down: full-text search still works
-                log.warning("query embedding failed, using full-text only: %s", e)
+        query_vecs = await self._embed(queries)
         local, web = await asyncio.gather(
             asyncio.to_thread(self._search_local, claim, query_vecs),
             self._search_web(claim),
@@ -177,8 +199,10 @@ class Retriever:
 
     # ---- local ----------------------------------------------------------------------------
 
-    def _ranked(self, q: str, query_vecs: list[list[float]], key: str | None) -> list[ChunkHit]:
-        limit = self.settings.evidence_per_source
+    def _ranked(
+        self, q: str, query_vecs: list[list[float]], key: str | None, limit: int | None = None
+    ) -> list[ChunkHit]:
+        limit = limit or self.settings.evidence_per_source
         rankings = [self.store.search_fts(q, limit=limit * 2, citation_key=key)]
         min_sim = self.settings.vector_min_similarity
         for query_vec in query_vecs:

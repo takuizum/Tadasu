@@ -1,5 +1,12 @@
 @import "tailwindcss";
 
+/* The page has light colors only: without this it is unreadable where the browser's own
+   background is dark */
+:root {
+  color-scheme: light;
+  background-color: white;
+}
+
 html,
 body,
 #root {

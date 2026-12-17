@@ -43,6 +43,7 @@ class Pipeline:
                     evidence = await self.retriever.retrieve(claim, context)
                     async for res in self.verifier.verify_stream(claim, evidence, context):
                         res.missing_citations = missing
+                        res.context = context
                         await queue.put(res)
             except BaseException as e:
                 await queue.put(e)
