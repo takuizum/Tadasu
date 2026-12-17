@@ -32,6 +32,8 @@ from app.runtime import start_services, stop_background
 from app.schemas import (
     CheckJob,
     CheckRequest,
+    CitationSearchRequest,
+    CitationSearchResponse,
     SuggestRequest,
     SuggestResponse,
     SystemDiagnostics,
@@ -151,6 +153,11 @@ async def create_check(req: CheckRequest) -> CheckJob:
 @app.post("/api/suggest", response_model=SuggestResponse)
 async def suggest(req: SuggestRequest, request: Request) -> SuggestResponse:
     return await request.app.state.rewriter.suggest(req)
+
+
+@app.post("/api/cite", response_model=CitationSearchResponse)
+async def cite(req: CitationSearchRequest, request: Request) -> CitationSearchResponse:
+    return await request.app.state.citation_finder.find(req)
 
 
 def _sse(event: str, data: str) -> str:

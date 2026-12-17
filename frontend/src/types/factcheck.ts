@@ -63,6 +63,8 @@ export interface VerificationResult {
    * papers only; when all are missing it is not checked ("citation_missing").
    */
   missing_citations: string[];
+  /** The sentence before the claim, if it was read together with it */
+  context: string | null;
   evidence: Evidence[];
   /** The first this many items of `evidence` are the ones the verdict relies on */
   used_evidence: number;
@@ -82,6 +84,32 @@ export interface SuggestRequest {
 export interface SuggestResponse {
   suggestion: string | null;
   /** Why there is no suggestion */
+  message: string | null;
+}
+
+/** Find papers to cite for a sentence without a citation */
+export interface CitationSearchRequest {
+  text: string;
+  /** VerificationResult.context */
+  context: string | null;
+}
+
+/** A paper and what it says about the sentence. "contradicted" ones are included. */
+export interface CitationSuggestion {
+  citation_key: string;
+  title: string;
+  status: VerificationStatus;
+  probability: number | null;
+  rationale: string;
+  needs_review: boolean;
+  evidence: Evidence[];
+}
+
+export interface CitationSearchResponse {
+  candidates: CitationSuggestion[];
+  /** Papers compared with the sentence, including those not listed */
+  checked: number;
+  /** What went wrong, if anything */
   message: string | null;
 }
 

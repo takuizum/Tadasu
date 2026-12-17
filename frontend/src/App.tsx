@@ -8,7 +8,8 @@ import { SettingsPanel } from "./components/SettingsPanel";
 import { SourcesPanel } from "./components/SourcesPanel";
 import { type Scope, StatusBar } from "./components/StatusBar";
 import { approvalKey, useFactCheck } from "./hooks/useFactCheck";
-import { getDiagnostics, listCitations } from "./lib/api";
+import { findCitations, getDiagnostics, listCitations } from "./lib/api";
+import { canFindCitations, CitationSearch, isLatex, withCitation } from "./lib/citationSearch";
 import { isListed } from "./lib/confidence";
 import { loadDocument, saveDocument } from "./lib/documentStore";
 import { type FileHandle, openTextFile, saveTextFile } from "./lib/fileAccess";
@@ -18,6 +19,7 @@ import { rememberClosed, shouldShowGuide } from "./lib/setup";
 import type { CitationCandidate, PlacedResult, SystemDiagnostics } from "./types/factcheck";
 
 const APPROVED_STORAGE_KEY = "tadasu.approved";
+const AUTO_CITE_STORAGE_KEY = "tadasu.autoCite";
 
 function loadApproved(): Set<string> {
   try {
@@ -54,6 +56,10 @@ export default function App() {
   const [hasSelection, setHasSelection] = useState(false);
   const [scope, setScope] = useState<Scope>("all");
   const [showAll, setShowAll] = useState(false);
+  const [autoCite, setAutoCite] = useState(
+    () => localStorage.getItem(AUTO_CITE_STORAGE_KEY) === "on",
+  );
+  const [citationSearch] = useState(() => new CitationSearch(findCitations));
   const [activeId, setActiveId] = useState<string | null>(null);
   const [citations, setCitations] = useState<CitationCandidate[]>([]);
   const [tab, setTab] = useState<"results" | "review" | "sources" | "settings">("results");
@@ -70,6 +76,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem(APPROVED_STORAGE_KEY, JSON.stringify([...approved]));
   }, [approved]);
+
+  useEffect(() => {
+    localStorage.setItem(AUTO_CITE_STORAGE_KEY, autoCite ? "on" : "off");
+  }, [autoCite]);
 
   // Autosave to the browser so a reload never loses text
   useEffect(() => {
@@ -178,9 +188,10 @@ export default function App() {
   const notices = useMemo(() => buildNotices(diagnostics, results), [diagnostics, results]);
 
   const retry = useCallback(() => {
+    citationSearch.clear();
     void reloadDiagnostics();
     recheckAll();
-  }, [reloadDiagnostics, recheckAll]);
+  }, [citationSearch, reloadDiagnostics, recheckAll]);
 
   const onSourcesChanged = useCallback(() => {
     void reloadCitations();
@@ -189,10 +200,12 @@ export default function App() {
 
   const visible = useMemo(() => {
     // Results are only positionally accurate for sourceDoc; cursor filtering is best effort
-    const listed = showAll ? results : results.filter(isListed);
+    const listed = showAll
+      ? results
+      : results.filter((r) => isListed(r) || (autoCite && canFindCitations(r)));
     if (scope === "all") return listed;
     return listed.filter((r) => r.from <= cursor && cursor <= r.to);
-  }, [results, scope, cursor, showAll]);
+  }, [results, scope, cursor, showAll, autoCite]);
 
   const onApply = (r: PlacedResult, suggestion: string) => {
     const ok = editorRef.current?.replace(r.from, r.to, r.claim.text, suggestion);
@@ -295,6 +308,10 @@ export default function App() {
                 activeId={activeId}
                 showAll={showAll}
                 onShowAllChange={setShowAll}
+                autoCite={autoCite}
+                onAutoCiteChange={setAutoCite}
+                citationSearch={citationSearch}
+                onCite={(r, key) => onApply(r, withCitation(r.claim.text, key, isLatex(doc)))}
                 onSelect={(r) => setActiveId(r.claim.id)}
                 onApply={onApply}
                 onApprove={approve}

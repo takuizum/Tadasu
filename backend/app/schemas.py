@@ -80,6 +80,8 @@ class VerificationResult(BaseModel):
     # Cited keys with no text in the library. A claim with citations is checked against the cited
     # papers only; when all are missing it is not checked ("citation_missing").
     missing_citations: list[str] = Field(default_factory=list)
+    # The sentence before the claim, if it was read together with it (CitationSearchRequest)
+    context: str | None = None
     evidence: list[Evidence] = Field(default_factory=list)
     # The first this many items of `evidence` are the ones the verdict relies on
     used_evidence: int = 0
@@ -101,6 +103,31 @@ class SuggestRequest(BaseModel):
 class SuggestResponse(BaseModel):
     suggestion: str | None = None
     message: str | None = None  # why there is no suggestion
+
+
+class CitationSearchRequest(BaseModel):
+    """Find papers to cite for a sentence without a citation."""
+
+    text: str = Field(min_length=1)
+    context: str | None = None  # VerificationResult.context
+
+
+class CitationSuggestion(BaseModel):
+    """A paper and what it says about the sentence. "contradicted" ones are included."""
+
+    citation_key: str
+    title: str
+    status: VerificationStatus
+    probability: float | None
+    rationale: str
+    needs_review: bool
+    evidence: list[Evidence]
+
+
+class CitationSearchResponse(BaseModel):
+    candidates: list[CitationSuggestion] = Field(default_factory=list)
+    checked: int = 0  # papers compared with the sentence, including those not listed
+    message: str | None = None  # what went wrong, if anything
 
 
 # ---- user-added sources -----------------------------------------------------------------

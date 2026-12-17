@@ -8,6 +8,7 @@ from typing import Any
 
 from app.config import Settings
 from app.routes_papers import follow_paperpile_api, paperpile_configured, watch_paperpile
+from app.services.citation_finder import CitationFinder
 from app.services.embeddings import backfill_in_background, make_vector_index
 from app.services.nli import NliChecker, make_nli, nli_needed
 from app.services.pipeline import Pipeline
@@ -52,6 +53,9 @@ def start_services(state: Any, settings: Settings) -> None:
     state.vectors = vectors
     state.pipeline = pipeline
     state.rewriter = Rewriter(pipeline.verifier)
+    state.citation_finder = CitationFinder(
+        pipeline.retriever, pipeline.verifier, settings.max_concurrent_claims
+    )
 
     # Embed chunks indexed without vectors (new model, CLI run without Ollama, ...) in the
     # background; until done, retrieval uses full text plus whatever vectors exist.
