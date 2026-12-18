@@ -146,3 +146,32 @@ def test_bib_only_abstract_indexing_and_orphan_cleanup(tmp_path):
     assert s2.indexed == 1 and s2.removed == 2
     assert store.get_paper("bib:NoPdf2024") is None
     assert len(store.list_sources()) == 1  # user web source untouched
+
+
+def test_chunk_text_joins_hyphenation_and_snaps_to_sentences():
+    from app.services.indexer import chunk_text
+
+    # Line-break hyphenation joined cleanly; uppercase/numeric hyphen preserved without space
+    joined = chunk_text("Self-attention trans-\nformer models on COVID-\n19 data.")
+    assert joined == ["Self-attention transformer models on COVID-19 data."]
+
+    # Sentence-boundary snapping avoids slicing mid-sentence
+    s1 = "First sentence ends cleanly here. " * 3  # 102 chars
+    s2 = "Second sentence also ends cleanly. " * 3  # 105 chars
+    chunks = chunk_text(s1 + s2, size=120, overlap=30)
+    assert len(chunks) >= 2
+    assert chunks[0].endswith(".")
+    assert not chunks[1].startswith(" ")
+
+
+def test_chunk_pages_bridges_page_breaks_and_tracks_page_number():
+    from app.services.indexer import chunk_pages
+
+    p1 = ("Alpha sentence on page one. " * 10).strip() + " The model achieved trans-"
+    p2 = "former accuracy of 94.2%. " + ("Beta sentence on page two. " * 10).strip()
+    chunks = chunk_pages([(1, p1), (2, p2)], size=200, overlap=50)
+    # Cross-page hyphenation and sentence spanning p1 -> p2 are preserved intact in a chunk
+    assert any("transformer accuracy of 94.2%." in text for _, text in chunks)
+    # Primary page numbers reflect where each chunk lives
+    assert chunks[0][0] == 1
+    assert chunks[-1][0] == 2

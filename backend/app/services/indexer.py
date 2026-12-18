@@ -16,6 +16,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import re
 import sys
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
@@ -35,22 +36,120 @@ log = logging.getLogger(__name__)
 CHUNK_CHARS = 1200
 CHUNK_OVERLAP = 200
 
+# English PDFs wrap words across line breaks with a trailing hyphen (or soft hyphen).
+_HYPHEN_LOWER_RE = re.compile(r"([A-Za-z])[-\u00ad]\s*\n\s*([a-z])")
+_HYPHEN_KEEP_RE = re.compile(r"([A-Za-z0-9])[-\u00ad]\s*\n\s*([A-Z0-9])")
+_SENT_BOUNDARY_RE = re.compile(r"[。．！？!?]+|[.!?](?=\s)")
 
-def chunk_text(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> list[str]:
-    text = " ".join(text.split())
+
+def _normalize_text(text: str) -> str:
+    text = _HYPHEN_LOWER_RE.sub(r"\1\2", text)
+    text = _HYPHEN_KEEP_RE.sub(r"\1-\2", text)
+    return " ".join(text.split())
+
+
+def _snap_end(text: str, start: int, limit: int, size: int) -> int:
+    min_sent = start + int(size * 0.6)
+    last_sent: int | None = None
+    for m in _SENT_BOUNDARY_RE.finditer(text, min_sent, limit):
+        last_sent = m.end()
+    if last_sent is not None:
+        return last_sent
+    sp = text.rfind(" ", start + int(size * 0.7), limit)
+    return sp if sp != -1 else limit
+
+
+def _snap_start(text: str, raw_next: int, end: int) -> int:
+    if raw_next == 0 or text[raw_next - 1].isspace() or text[raw_next - 1] in "。．！？!?":
+        while raw_next < end and text[raw_next].isspace():
+            raw_next += 1
+        return raw_next
+    sp = text.find(" ", raw_next, min(raw_next + 80, end))
+    if sp != -1 and sp + 1 < end:
+        return sp + 1
+    return raw_next
+
+
+def _chunk_spans(text: str, size: int, overlap: int) -> list[tuple[int, int]]:
     if not text:
         return []
-    step = size - overlap
-    return [text[i : i + size] for i in range(0, max(len(text) - overlap, 1), step)]
+    if len(text) <= size:
+        return [(0, len(text))]
+    overlap = min(overlap, size // 2)
+    spans: list[tuple[int, int]] = []
+    start = 0
+    n = len(text)
+    while start < n:
+        limit = min(start + size, n)
+        end = _snap_end(text, start, limit, size) if limit < n else limit
+        if end <= start:
+            end = limit
+        spans.append((start, end))
+        if end >= n:
+            break
+        raw_next = max(end - overlap, start + 1)
+        next_start = _snap_start(text, raw_next, end)
+        start = next_start if next_start > start else start + 1
+    return spans
+
+
+def chunk_text(text: str, size: int = CHUNK_CHARS, overlap: int = CHUNK_OVERLAP) -> list[str]:
+    text = _normalize_text(text)
+    if not text:
+        return []
+    return [chunk for s, e in _chunk_spans(text, size, overlap) if (chunk := text[s:e].strip())]
+
+
+def _trailing_incomplete_sentence(text: str, max_chars: int) -> str:
+    """Return the unfinished sentence at the end of a page, or '' if the page ends cleanly."""
+    if not text or text[-1] in "。．！？!?.":
+        return ""
+    last_end = 0
+    for m in _SENT_BOUNDARY_RE.finditer(text):
+        last_end = m.end()
+    tail = text[last_end:].strip()
+    if len(tail) > max_chars:
+        tail = tail[-max_chars:].lstrip()
+    return tail
+
+
+def chunk_pages(
+    pages: Iterable[tuple[int, str]],
+    size: int = CHUNK_CHARS,
+    overlap: int = CHUNK_OVERLAP,
+) -> list[tuple[int, str]]:
+    """Chunk each PDF page while carrying any unfinished sentence across the page break."""
+    out: list[tuple[int, str]] = []
+    carry = ""
+    for page_no, raw in pages:
+        cleaned = _normalize_text(raw)
+        if not cleaned:
+            carry = ""
+            continue
+        if carry:
+            if (
+                len(carry) >= 2
+                and carry[-1] in ("-", "\u00ad")
+                and carry[-2].isascii()
+                and carry[-2].isalpha()
+                and cleaned[0].isascii()
+                and cleaned[0].islower()
+            ):
+                page_text = carry[:-1] + cleaned
+            else:
+                page_text = f"{carry} {cleaned}"
+        else:
+            page_text = cleaned
+        for s, e in _chunk_spans(page_text, size, overlap):
+            if chunk := page_text[s:e].strip():
+                out.append((page_no, chunk))
+        carry = _trailing_incomplete_sentence(cleaned, overlap)
+    return out
 
 
 def extract_pages(pdf_path: Path) -> list[tuple[int, str]]:
-    chunks: list[tuple[int, str]] = []
     with pymupdf.open(pdf_path) as doc:
-        for page_no, page in enumerate(doc, start=1):
-            for chunk in chunk_text(page.get_text()):
-                chunks.append((page_no, chunk))
-    return chunks
+        return chunk_pages((page_no, page.get_text()) for page_no, page in enumerate(doc, start=1))
 
 
 def paper_meta(pdf: Path, mtime: float, library: PaperLibrary | None) -> PaperMeta:
