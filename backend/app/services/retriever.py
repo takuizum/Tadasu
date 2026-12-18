@@ -35,6 +35,9 @@ _SNIPPET_CHARS = 1200
 # a wrong claim left without evidence is never questioned
 _RELAX_SIMILARITY = 0.1
 _RELAXED_LIMIT = 3
+# High-similarity vector hits (>= vector_min_similarity + this margin) are protected from
+# being completely dropped by the cross-encoder reranker, which scores contradicting evidence low.
+_RERANK_PROTECT_MARGIN = 0.15
 # Passages per ranking when choosing papers to cite: one long paper can take many places
 _PAPER_SEARCH_PASSAGES = 100
 _RRF_K = 60  # standard Reciprocal Rank Fusion constant
@@ -177,25 +180,36 @@ class Retriever:
             return_exceptions=True,
         )
         evidence: list[Evidence] = []
-        for name, result in (("local", local), ("web", web)):
-            if isinstance(result, BaseException):
-                log.warning("%s search failed: %s", name, result)
-            else:
-                evidence.extend(result)
+        protected: set[int] = set()
+        if isinstance(local, BaseException):
+            log.warning("local search failed: %s", local)
+        else:
+            local_ev, protected = local
+            evidence.extend(local_ev)
+        if isinstance(web, BaseException):
+            log.warning("web search failed: %s", web)
+        else:
+            evidence.extend(web)
         nothing = not evidence and not isinstance(local, BaseException)
         if nothing and query_vecs and not claim.citation_keys:
             evidence = await asyncio.to_thread(self._search_relaxed, query_vecs)
         if self.reranker and evidence:
-            evidence = await self._rerank(claim, queries, evidence)
+            evidence = await self._rerank(claim, queries, evidence, protected)
         return cap_evidence(evidence, claim.citation_keys, self.settings.max_evidence)
 
     async def _rerank(
-        self, claim: Claim, queries: list[str], evidence: list[Evidence]
+        self,
+        claim: Claim,
+        queries: list[str],
+        evidence: list[Evidence],
+        protected: set[int] = frozenset(),  # type: ignore[assignment]
     ) -> list[Evidence]:
         """Drop evidence the cross-encoder judges unrelated; best first.
 
         The best passage of each cited paper is always kept: the author says it is relevant,
         and one that contradicts the claim scores low exactly when it matters most.
+        For uncited claims, the best high-similarity vector hit (if any) is also protected so
+        contradicting evidence is not silently dropped.
         """
         try:
             snippets = [e.snippet for e in evidence]
@@ -210,10 +224,16 @@ class Retriever:
             key: max((s for ev, s in zip(evidence, scores, strict=True) if ev.citation_key == key))
             for key in cited & {ev.citation_key for ev in evidence}
         }
-        kept = [
-            ev.model_copy(update={"score": round(s, 3)})
-            for ev, s in zip(evidence, scores, strict=True)
+        keep_idx = {
+            i
+            for i, (ev, s) in enumerate(zip(evidence, scores, strict=True))
             if s >= self.settings.reranker_min_score or s == best.get(ev.citation_key)
+        }
+        if protected and not (keep_idx & protected):
+            best_protected = max(protected, key=lambda i: scores[i])
+            keep_idx.add(best_protected)
+        kept = [
+            evidence[i].model_copy(update={"score": round(scores[i], 3)}) for i in sorted(keep_idx)
         ]
         kept.sort(key=lambda ev: -ev.score)
         return kept
@@ -221,20 +241,27 @@ class Retriever:
     # ---- local ----------------------------------------------------------------------------
 
     def _ranked(
-        self, q: str, query_vecs: list[list[float]], key: str | None, limit: int | None = None
+        self,
+        q: str,
+        query_vecs: list[list[float]],
+        key: str | None,
+        limit: int | None = None,
+        high_vec_ids: set[int] | None = None,
     ) -> list[ChunkHit]:
         limit = limit or self.settings.evidence_per_source
         pool = min(max(limit * 6, 30), max(limit * 2, 100))
         rankings = [self.store.search_fts(q, limit=pool, citation_key=key)]
         min_sim = self.settings.vector_min_similarity
+        protect_sim = min_sim + _RERANK_PROTECT_MARGIN
         for query_vec in query_vecs:
-            rankings.append(
-                [
-                    h
-                    for h in self.store.search_vec(query_vec, limit=pool, citation_key=key)
-                    if h.score >= min_sim
-                ]
-            )
+            vec_hits = [
+                h
+                for h in self.store.search_vec(query_vec, limit=pool, citation_key=key)
+                if h.score >= min_sim
+            ]
+            if high_vec_ids is not None:
+                high_vec_ids.update(h.chunk_id for h in vec_hits if h.score >= protect_sim)
+            rankings.append(vec_hits)
         return fuse(rankings, limit)
 
     def _search_relaxed(self, query_vecs: list[list[float]]) -> list[Evidence]:
@@ -245,12 +272,19 @@ class Retriever:
         ]
         return [_evidence(h) for h in fuse(rankings, _RELAXED_LIMIT)]
 
-    def _search_local(self, claim: Claim, query_vecs: list[list[float]]) -> list[Evidence]:
+    def _search_local(
+        self, claim: Claim, query_vecs: list[list[float]]
+    ) -> tuple[list[Evidence], set[int]]:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
         if not claim.citation_keys:
-            ranked = self._ranked(q, query_vecs, None, limit=max(limit * 3, 15))
-            return [_evidence(h) for h in _diversify_by_paper(ranked, limit)]
+            high_vec_ids: set[int] = set()
+            ranked = self._ranked(
+                q, query_vecs, None, limit=max(limit * 3, 15), high_vec_ids=high_vec_ids
+            )
+            chosen = _diversify_by_paper(ranked, limit)
+            protected = {i for i, h in enumerate(chosen) if h.chunk_id in high_vec_ids}
+            return [_evidence(h) for h in chosen], protected
         hits: dict[int, ChunkHit] = {}
         fallback_target = min(2, limit)
         for key in claim.citation_keys:
@@ -266,7 +300,7 @@ class Retriever:
                         existing.add(fb.chunk_id)
             for h in key_hits:
                 hits.setdefault(h.chunk_id, h)
-        return [_evidence(h) for h in hits.values()]
+        return [_evidence(h) for h in hits.values()], set()
 
     # ---- web ------------------------------------------------------------------------------
 
