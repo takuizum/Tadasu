@@ -30,7 +30,78 @@ from typing import Any, Literal, ParamSpec, TypeVar
 from app.source_keys import default_key
 
 _TOKEN_RE = re.compile(r"\w+", re.UNICODE)
-_MAX_TERMS = 24
+_ASCII_TERM_RE = re.compile(r"[A-Za-z0-9]+(?:[-.][A-Za-z0-9]+)*")
+_CJK_CONTENT_RE = re.compile(r"[一-龥々ヶ]{3,}|[ァ-ヶー]{3,}")
+_HIRAGANA_ONLY_RE = re.compile(r"^[ぁ-ゖー]+$")
+_EN_STOPWORDS = frozenset(
+    {
+        "about",
+        "after",
+        "all",
+        "also",
+        "and",
+        "any",
+        "are",
+        "been",
+        "before",
+        "being",
+        "between",
+        "both",
+        "but",
+        "can",
+        "could",
+        "did",
+        "does",
+        "during",
+        "each",
+        "for",
+        "from",
+        "had",
+        "has",
+        "have",
+        "how",
+        "into",
+        "its",
+        "just",
+        "many",
+        "may",
+        "might",
+        "more",
+        "most",
+        "not",
+        "only",
+        "other",
+        "our",
+        "over",
+        "should",
+        "some",
+        "such",
+        "than",
+        "that",
+        "the",
+        "their",
+        "there",
+        "these",
+        "this",
+        "those",
+        "through",
+        "under",
+        "used",
+        "using",
+        "very",
+        "was",
+        "were",
+        "what",
+        "when",
+        "where",
+        "which",
+        "who",
+        "will",
+        "with",
+        "would",
+    }
+)
+_MAX_TERMS = 32
 
 SourceKind = Literal["paperpile", "pdf", "web"]
 USER_SOURCE_KINDS: tuple[SourceKind, ...] = ("pdf", "web")
@@ -748,20 +819,70 @@ class SqliteStore:
         self.conn.close()
 
 
+def _window_pieces(token: str, size: int = 4, step: int = 2) -> list[str]:
+    if len(token) <= size:
+        return [token]
+    pieces = [token[i : i + size] for i in range(0, len(token) - size + 1, step)]
+    tail = token[-size:]
+    if pieces[-1] != tail:
+        pieces.append(tail)
+    return pieces
+
+
 def build_fts_query(text: str) -> str:
     """Turn free text into an FTS5 OR-query of quoted substrings (trigram needs >= 3 chars).
 
-    Long tokens (e.g. Japanese runs with no spaces) are cut into 4-char pieces so that
-    partial overlap still matches; bm25 then ranks chunks sharing more pieces higher.
+    Prioritizes high-signal tokens (ASCII/numeric/hyphenated terms, kanji/katakana runs) so
+    important domain words and numbers are never truncated by `_MAX_TERMS`, then fills remaining
+    slots with overlapping substrings for mixed Japanese runs so particle boundaries never split
+    a keyword in half.
     """
     terms: list[str] = []
+    seen: set[str] = set()
+
+    def add(piece: str) -> None:
+        if len(piece) >= 3 and piece not in seen:
+            seen.add(piece)
+            terms.append(piece)
+
+    # 1. High-signal terms: ASCII / hyphenated / decimal numbers, kanji runs, katakana runs
+    for m in _ASCII_TERM_RE.finditer(text):
+        tok = m.group()
+        if len(tok) >= 3 and tok.lower() not in _EN_STOPWORDS:
+            add(tok)
+        if "-" in tok:
+            for part in tok.split("-"):
+                if len(part) >= 3 and part.lower() not in _EN_STOPWORDS:
+                    add(part)
+
+    for m in _CJK_CONTENT_RE.finditer(text):
+        tok = m.group()
+        for piece in [tok] if len(tok) <= 8 else _window_pieces(tok, size=4, step=2):
+            add(piece)
+
+    # 2. Overlapping 3-char windows for mixed Japanese runs (e.g. "肺がん"), skipping pure
+    # hiragana noise and pieces already covered by a Priority-1 term.
+    primary = list(terms)
     for tok in _TOKEN_RE.findall(text):
         if len(tok) < 3:
             continue
-        pieces = [tok] if len(tok) <= 8 else [tok[i : i + 4] for i in range(0, len(tok) - 2, 4)]
-        for p in pieces:
-            if len(p) >= 3 and p not in terms:
-                terms.append(p)
+        if tok.isascii():
+            if tok.lower() not in _EN_STOPWORDS:
+                add(tok)
+        else:
+            pieces = [tok] if len(tok) <= 3 else _window_pieces(tok, size=3, step=1)
+            for p in pieces:
+                if _HIRAGANA_ONLY_RE.match(p):
+                    continue
+                if any(p in big for big in primary):
+                    continue
+                add(p)
+
+    # Fallback if the input consisted solely of stopwords
+    if not terms:
+        for tok in _TOKEN_RE.findall(text):
+            add(tok)
+
     terms = terms[:_MAX_TERMS]
     return " OR ".join('"' + t.replace('"', '""') + '"' for t in terms)
 
