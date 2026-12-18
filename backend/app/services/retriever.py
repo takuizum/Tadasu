@@ -38,6 +38,27 @@ _RELAXED_LIMIT = 3
 # Passages per ranking when choosing papers to cite: one long paper can take many places
 _PAPER_SEARCH_PASSAGES = 100
 _RRF_K = 60  # standard Reciprocal Rank Fusion constant
+_MAX_CHUNKS_PER_UNCITED_PAPER = 2
+
+
+def _diversify_by_paper(
+    hits: list[ChunkHit], limit: int, max_per_paper: int = _MAX_CHUNKS_PER_UNCITED_PAPER
+) -> list[ChunkHit]:
+    """Keep at most `max_per_paper` chunks per paper first so one long paper cannot crowd out
+    others; backfill from overflow if fewer than `limit` chunks exist across distinct papers."""
+    picked: list[ChunkHit] = []
+    overflow: list[ChunkHit] = []
+    counts: dict[int, int] = {}
+    for h in hits:
+        n = counts.get(h.paper_id, 0)
+        if n < max_per_paper:
+            picked.append(h)
+            counts[h.paper_id] = n + 1
+            if len(picked) == limit:
+                return picked
+        else:
+            overflow.append(h)
+    return (picked + overflow)[:limit]
 
 
 def query_text(claim: Claim) -> str:
@@ -203,13 +224,14 @@ class Retriever:
         self, q: str, query_vecs: list[list[float]], key: str | None, limit: int | None = None
     ) -> list[ChunkHit]:
         limit = limit or self.settings.evidence_per_source
-        rankings = [self.store.search_fts(q, limit=limit * 2, citation_key=key)]
+        pool = min(max(limit * 6, 30), max(limit * 2, 100))
+        rankings = [self.store.search_fts(q, limit=pool, citation_key=key)]
         min_sim = self.settings.vector_min_similarity
         for query_vec in query_vecs:
             rankings.append(
                 [
                     h
-                    for h in self.store.search_vec(query_vec, limit=limit * 2, citation_key=key)
+                    for h in self.store.search_vec(query_vec, limit=pool, citation_key=key)
                     if h.score >= min_sim
                 ]
             )
@@ -227,14 +249,21 @@ class Retriever:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
         if not claim.citation_keys:
-            return [_evidence(h) for h in self._ranked(q, query_vecs, None)]
+            ranked = self._ranked(q, query_vecs, None, limit=max(limit * 3, 15))
+            return [_evidence(h) for h in _diversify_by_paper(ranked, limit)]
         hits: dict[int, ChunkHit] = {}
+        fallback_target = min(2, limit)
         for key in claim.citation_keys:
-            # A Japanese claim shares no words with the English paper it cites: without a hit,
-            # show the verifier that paper's abstract / opening instead of nothing
-            key_hits = self._ranked(q, query_vecs, key) or self.store.get_fallback_chunks(
-                key, limit=min(2, limit)
-            )
+            # A Japanese claim shares no words with the English paper it cites: without a hit
+            # (or with only a single FTS-only hit when vectors are off), include the paper's
+            # abstract / opening chunks as fallback.
+            key_hits = self._ranked(q, query_vecs, key)
+            if not key_hits or (not query_vecs and len(key_hits) < fallback_target):
+                existing = {h.chunk_id for h in key_hits}
+                for fb in self.store.get_fallback_chunks(key, limit=fallback_target):
+                    if fb.chunk_id not in existing and len(key_hits) < fallback_target:
+                        key_hits.append(fb)
+                        existing.add(fb.chunk_id)
             for h in key_hits:
                 hits.setdefault(h.chunk_id, h)
         return [_evidence(h) for h in hits.values()]
@@ -286,22 +315,32 @@ class Retriever:
         headers = {}
         if self.settings.semantic_scholar_api_key:
             headers["x-api-key"] = self.settings.semantic_scholar_api_key
+        limit = self.settings.evidence_per_source
         r = await client.get(
             "https://api.semanticscholar.org/graph/v1/paper/search",
             params={
                 "query": q[:300],
-                "limit": self.settings.evidence_per_source,
-                "fields": "title,abstract,url,year",
+                "limit": limit * 2,
+                "fields": "title,abstract,tldr,url,year",
             },
             headers=headers,
         )
         r.raise_for_status()
-        return [
-            Evidence(
-                source="web",
-                title=f"{p.get('title', '')} ({p.get('year') or 'n.d.'})",
-                snippet=(p.get("abstract") or "")[:_SNIPPET_CHARS],
-                url=p.get("url"),
+        out: list[Evidence] = []
+        for p in r.json().get("data", []):
+            tldr = p.get("tldr")
+            tldr_text = tldr.get("text") if isinstance(tldr, dict) else ""
+            snippet = (p.get("abstract") or tldr_text or "").strip()
+            if not snippet:
+                continue
+            out.append(
+                Evidence(
+                    source="web",
+                    title=f"{p.get('title', '')} ({p.get('year') or 'n.d.'})",
+                    snippet=snippet[:_SNIPPET_CHARS],
+                    url=p.get("url"),
+                )
             )
-            for p in r.json().get("data", [])
-        ]
+            if len(out) >= limit:
+                break
+        return out
