@@ -38,14 +38,19 @@ export async function manualSegments(doc: string, ranges: ManualRange[]): Promis
   return Promise.all(
     live.map(async (r) => {
       const text = doc.slice(r.from, r.to);
-      const para = paras.find((p) => p.from <= r.from && r.to <= p.from + p.text.length);
+      const para = paras.find((p) => p.from <= r.from && r.from < p.from + p.text.length);
+      const context = para
+        ? r.to <= para.from + para.text.length
+          ? para.text
+          : doc.slice(para.from, r.from) || undefined
+        : undefined;
       const scope = scopeAt(scopes, r.from);
       return {
         hash: await sha256Hex(hashInput(`manual\u0000${text}`, scope)),
         text,
         from: r.from,
         forced: true,
-        context: para?.text,
+        context,
         scope,
       };
     }),

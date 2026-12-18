@@ -72,10 +72,10 @@ function ResultList({
         const status = r.status === "unverified" ? null : STATUS_LABEL[r.status];
         return (
           <li
-            key={r.claim.id}
+            key={r.key}
             onClick={() => onSelect(r)}
             className={`cursor-pointer rounded-lg border bg-white p-3 text-sm shadow-sm ${
-              r.claim.id === activeId ? "border-blue-400" : "border-slate-200"
+              r.key === activeId ? "border-blue-400" : "border-slate-200"
             }`}
           >
             <div className="mb-2 flex flex-wrap items-center gap-2">

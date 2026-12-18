@@ -327,7 +327,7 @@ export default function App() {
                 onAutoCiteChange={setAutoCite}
                 citationSearch={citationSearch}
                 onCite={(r, key) => onApply(r, withCitation(r.claim.text, key, isLatex(doc)))}
-                onSelect={(r) => setActiveId(r.claim.id)}
+                onSelect={(r) => setActiveId(r.key)}
                 onApply={onApply}
                 onApprove={approve}
                 citationLoader={citationLoader}

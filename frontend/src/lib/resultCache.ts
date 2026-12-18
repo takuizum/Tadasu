@@ -48,7 +48,11 @@ export class ResultCache {
   }
 
   markComplete(hashes: Iterable<string>): void {
-    for (const h of hashes) this.complete.add(h);
+    for (const h of hashes) {
+      // Segments with any transient LLM/connection error stay pending so the next check retries them
+      if ((this.results.get(h) ?? []).some((r) => r.error !== null)) continue;
+      this.complete.add(h);
+    }
   }
 
   /** Place cached results at absolute positions in the current document. */
@@ -56,9 +60,11 @@ export class ResultCache {
     const placed: PlacedResult[] = [];
     for (const seg of segments) {
       for (const r of this.results.get(seg.hash) ?? []) {
+        const from = seg.from + r.claim.start;
         placed.push({
           ...r,
-          from: seg.from + r.claim.start,
+          key: `${r.claim.id}@${from}`,
+          from,
           to: seg.from + r.claim.end,
           manual: seg.forced === true,
         });
