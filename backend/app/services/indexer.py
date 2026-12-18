@@ -152,10 +152,7 @@ def extract_pages(pdf_path: Path) -> list[tuple[int, str]]:
         return chunk_pages((page_no, page.get_text()) for page_no, page in enumerate(doc, start=1))
 
 
-def paper_meta(pdf: Path, mtime: float, library: PaperLibrary | None) -> PaperMeta:
-    entry = library.match(pdf) if library else None
-    if entry is None:
-        return PaperMeta(path=str(pdf), title=pdf.stem, mtime=mtime)
+def _meta_from_entry(pdf: Path, mtime: float, entry) -> PaperMeta:
     return PaperMeta(
         path=str(pdf),
         title=entry.title or pdf.stem,
@@ -167,6 +164,13 @@ def paper_meta(pdf: Path, mtime: float, library: PaperLibrary | None) -> PaperMe
         doi=entry.doi,
         abstract=entry.abstract,
     )
+
+
+def paper_meta(pdf: Path, mtime: float, library: PaperLibrary | None) -> PaperMeta:
+    entry = library.match(pdf) if library else None
+    if entry is None:
+        return PaperMeta(path=str(pdf), title=pdf.stem, mtime=mtime)
+    return _meta_from_entry(pdf, mtime, entry)
 
 
 # `papers.path` of a BibTeX entry indexed from its abstract, without a PDF
@@ -224,9 +228,12 @@ def _sync_pdfs(
             meta = replace(stored, mtime=mtime)  # no BibTeX this time: keep what we know
         else:
             meta = paper_meta(pdf, mtime, library)
-        if library and meta.citation_key is None:
-            stats.unmatched.append(pdf.name)
+        if library and meta.citation_key is None and stored and stored.doi:
+            if entry := library.match_doi(stored.doi):
+                meta = _meta_from_entry(pdf, mtime, entry)
         if stored and stored.mtime == mtime:
+            if library and meta.citation_key is None:
+                stats.unmatched.append(pdf.name)
             if stored == meta:
                 stats.unchanged += 1
             else:
@@ -239,6 +246,12 @@ def _sync_pdfs(
             log.warning("failed to parse %s: %s", pdf, e)
             stats.failed += 1
             continue
+        if library and meta.citation_key is None and pages:
+            opening = "\n".join(text for _, text in pages[:2])
+            if entry := library.match_doi(opening):
+                meta = _meta_from_entry(pdf, mtime, entry)
+        if library and meta.citation_key is None:
+            stats.unmatched.append(pdf.name)
         if not pages and meta.abstract:  # scanned PDF without a text layer
             pages = [(0, chunk) for chunk in chunk_text(meta.abstract)]
         store.upsert_paper(meta, pages)

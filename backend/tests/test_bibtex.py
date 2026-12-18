@@ -147,3 +147,24 @@ def test_latex_accents_doi_url_and_abstract():
     library = PaperLibrary([m])
     pdf = Path("Müller et al. 2022 - Schrödinger bridges & Müller-Brown potentials.pdf")
     assert library.match(pdf).key == "Muller2022-de"
+
+
+def test_authorless_colon_title_latex_macros_and_doi_matching():
+    bib_text = r"""
+    @article{Bert2019,
+      title = {BERT: Pre-training of \emph{Deep} \textit{Bidirectional} Transformers},
+      year  = 2019,
+      doi   = {10.18653/v1/N19-1423}
+    }
+    """
+    [entry] = parse_bibtex(bib_text)
+    assert entry.title == "BERT: Pre-training of Deep Bidirectional Transformers"
+    library = PaperLibrary([entry])
+    # Authorless file name where ':' became ' - '
+    assert (
+        library.match(Path("BERT - Pre-training of Deep Bidirectional Transformers.pdf")).key
+        == "Bert2019"
+    )
+    # DOI fallback from PDF opening text
+    assert library.match_doi("Published at NAACL. DOI: 10.18653/v1/N19-1423.").key == "Bert2019"
+    assert library.match_doi("No DOI here.") is None

@@ -175,3 +175,17 @@ def test_chunk_pages_bridges_page_breaks_and_tracks_page_number():
     # Primary page numbers reflect where each chunk lives
     assert chunks[0][0] == 1
     assert chunks[-1][0] == 2
+
+
+def test_index_falls_back_to_pdf_doi_when_filename_unmatched(tmp_path):
+    pdfs = tmp_path / "pdfs"
+    pdfs.mkdir()
+    make_pdf(pdfs / "scan_001.pdf", "An obscure filename paper. https://doi.org/10.1000/abc999.")
+    library = PaperLibrary(
+        parse_bibtex('@article{DoiPaper2025, title="Real Title", year=2025, doi="10.1000/abc999"}')
+    )
+    store = SqliteStore(":memory:")
+    stats = index_directory(store, pdfs, library)
+    assert stats.indexed == 1 and stats.unmatched == []
+    paper = store.get_paper(str(pdfs / "scan_001.pdf"))
+    assert paper and paper.citation_key == "DoiPaper2025" and paper.title == "Real Title"
