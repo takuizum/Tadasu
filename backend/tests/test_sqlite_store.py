@@ -100,3 +100,18 @@ def test_build_fts_query_preserves_hyphenated_and_decimal_terms():
     assert '"The"' not in q and '"with"' not in q
     # Stopword-only fallback still produces a query
     assert build_fts_query("this that") == '"this" OR "that"'
+
+
+def test_prune_verification_cache_keeps_newest_entries():
+    store = SqliteStore(":memory:")
+    for i in range(5):
+        store.conn.execute(
+            "INSERT INTO verification_cache (cache_key, verdict_json, created_at) VALUES (?, ?, ?)",
+            (f"k{i}", f"{i}", float(i)),
+        )
+    store.conn.commit()
+    assert store.prune_verification_cache(max_rows=2) == 3
+    assert store.get_cached_verdict("k0") is None
+    assert store.get_cached_verdict("k2") is None
+    assert store.get_cached_verdict("k3") == "3"
+    assert store.get_cached_verdict("k4") == "4"

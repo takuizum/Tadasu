@@ -102,6 +102,7 @@ _EN_STOPWORDS = frozenset(
     }
 )
 _MAX_TERMS = 32
+MAX_VERIFICATION_CACHE_ROWS = 10_000
 
 SourceKind = Literal["paperpile", "pdf", "web"]
 USER_SOURCE_KINDS: tuple[SourceKind, ...] = ("pdf", "web")
@@ -261,6 +262,8 @@ class SqliteStore:
                 verdict_json TEXT NOT NULL,
                 created_at REAL NOT NULL
             );
+            CREATE INDEX IF NOT EXISTS verification_cache_created_at
+                ON verification_cache(created_at);
             """
         )
         # Migrations for databases created before user-added sources existed
@@ -306,6 +309,7 @@ class SqliteStore:
             key = default_key(r["kind"], r["path"], r["title"], self._key_taken)
             self.conn.execute("UPDATE papers SET citation_key = ? WHERE id = ?", (key, r["id"]))
         self.conn.commit()
+        self.prune_verification_cache()
 
     def _key_taken(self, key: str) -> bool:
         return bool(
@@ -813,6 +817,24 @@ class SqliteStore:
             (cache_key, verdict_json, time.time()),
         )
         self.conn.commit()
+
+    @_locked
+    def prune_verification_cache(self, max_rows: int = MAX_VERIFICATION_CACHE_ROWS) -> int:
+        """Delete oldest cached verdicts beyond `max_rows` so the table does not grow forever."""
+        cur = self.conn.execute(
+            """
+            DELETE FROM verification_cache
+            WHERE cache_key IN (
+                SELECT cache_key FROM verification_cache
+                ORDER BY created_at DESC
+                LIMIT -1 OFFSET ?
+            )
+            """,
+            (max_rows,),
+        )
+        if cur.rowcount:
+            self.conn.commit()
+        return cur.rowcount
 
     @_locked
     def close(self) -> None:
