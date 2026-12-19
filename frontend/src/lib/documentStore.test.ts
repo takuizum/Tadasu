@@ -19,8 +19,9 @@ describe("documentStore", () => {
   it("round-trips the document, manual ranges and file name", () => {
     const storage = memoryStorage();
     const value = {
-      doc: "本文です。",
+      doc: "本文です。\n2行目。",
       manual: [{ id: "m1", from: 0, to: 2, enabled: false }],
+      excludedLines: [2],
       fileName: "draft.md",
       savedDoc: "本文",
     };
@@ -46,6 +47,7 @@ describe("documentStore", () => {
     );
     const loaded = loadDocument("fallback", storage);
     expect(loaded.manual.map((r) => r.id)).toEqual(["ok"]);
+    expect(loaded.excludedLines).toEqual([]);
     expect(loaded.fileName).toBeNull();
   });
 });

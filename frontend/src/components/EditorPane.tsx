@@ -1,10 +1,12 @@
 import { markdown } from "@codemirror/lang-markdown";
-import { EditorState, Prec, StateEffect, StateField } from "@codemirror/state";
+import { EditorState, Prec, RangeSet, StateEffect, StateField } from "@codemirror/state";
 import {
   closeHoverTooltips,
   Decoration,
   type DecorationSet,
   EditorView,
+  gutter,
+  GutterMarker,
   hoverTooltip,
   keymap,
 } from "@codemirror/view";
@@ -22,11 +24,13 @@ export interface EditorHandle {
   replace(from: number, to: number, expected: string, text: string): boolean;
   /** Register the current selection as a manual check range. Returns false if empty. */
   addManualFromSelection(): boolean;
+  /** Toggle check-exclusion for the line(s) covered by the current cursor / selection. */
+  toggleExcludedAtCursor(): boolean;
   setManualEnabled(id: string, enabled: boolean): void;
   removeManual(id: string): void;
   /** Move the cursor to `pos` and scroll it into view */
   reveal(pos: number): void;
-  /** Replace the whole document (e.g. a file was opened); clears results and manual ranges */
+  /** Replace the whole document (e.g. a file was opened); clears results, manual ranges, and exclusions */
   load(doc: string): void;
 }
 
@@ -34,6 +38,8 @@ interface Props {
   initialDoc: string;
   /** Manual ranges restored with `initialDoc` */
   initialManual: ManualRange[];
+  /** 1-based line numbers excluded from checking, restored with `initialDoc` */
+  initialExcluded: number[];
   results: PlacedResult[];
   /** Document text the result positions were computed against */
   sourceDoc: string;
@@ -43,6 +49,8 @@ interface Props {
   onCursor(pos: number, hasSelection: boolean): void;
   /** Manual ranges after they were added, toggled, removed or moved by an edit */
   onManualChange(ranges: ManualRange[]): void;
+  /** 1-based excluded line numbers after they were toggled or moved by an edit */
+  onExcludedChange(lines: number[]): void;
   /** OK pressed on a hover card */
   onApprove(result: PlacedResult): void;
   /** A rewrite made on a hover card is to be applied */
@@ -112,6 +120,115 @@ const manualField = StateField.define<ManualRange[]>({
 let manualSeq = 0;
 // Unique across reloads, since ranges are restored from the autosave
 const newManualId = () => `m${Date.now().toString(36)}-${++manualSeq}`;
+
+// ---- excluded lines: toggled via gutter click or ⌘⇧X, kept in the editor to follow edits ----
+
+class SkipMarker extends GutterMarker {
+  toDOM() {
+    const el = document.createElement("span");
+    el.className = "fc-skip-marker";
+    el.textContent = "–";
+    el.title = "チェック除外中（クリックで解除）";
+    return el;
+  }
+}
+
+const skipMarker = new SkipMarker();
+const toggleExcludedLines = StateEffect.define<number[]>(); // line.from positions
+const resetExcludedLines = StateEffect.define<number[]>(); // 1-based line numbers
+
+function buildExcludedSet(positions: Iterable<number>): RangeSet<GutterMarker> {
+  const unique = [...new Set(positions)].sort((a, b) => a - b);
+  return RangeSet.of(unique.map((pos) => skipMarker.range(pos)));
+}
+
+function excludedPositions(set: RangeSet<GutterMarker>): number[] {
+  const out: number[] = [];
+  const iter = set.iter();
+  while (iter.value) {
+    out.push(iter.from);
+    iter.next();
+  }
+  return out;
+}
+
+function excludedLineNumbers(state: EditorState): number[] {
+  const set = state.field(excludedField);
+  const nums: number[] = [];
+  const iter = set.iter();
+  while (iter.value) {
+    nums.push(state.doc.lineAt(iter.from).number);
+    iter.next();
+  }
+  return nums;
+}
+
+const excludedField = StateField.define<RangeSet<GutterMarker>>({
+  create: () => RangeSet.empty,
+  update(set, tr) {
+    let next = set;
+    if (tr.docChanged) {
+      const mapped = set.map(tr.changes);
+      const snapped: number[] = [];
+      const iter = mapped.iter();
+      while (iter.value) {
+        snapped.push(tr.state.doc.lineAt(iter.from).from);
+        iter.next();
+      }
+      next = buildExcludedSet(snapped);
+    }
+    for (const e of tr.effects) {
+      if (e.is(resetExcludedLines)) {
+        const positions = e.value
+          .filter((n) => n >= 1 && n <= tr.state.doc.lines)
+          .map((n) => tr.state.doc.line(n).from);
+        next = buildExcludedSet(positions);
+      }
+      if (e.is(toggleExcludedLines)) {
+        const current = new Set(excludedPositions(next));
+        const targets = e.value.map((pos) => tr.state.doc.lineAt(pos).from);
+        const allExcluded = targets.every((p) => current.has(p));
+        for (const p of targets) {
+          if (allExcluded) current.delete(p);
+          else current.add(p);
+        }
+        next = buildExcludedSet(current);
+      }
+    }
+    return next;
+  },
+  provide: (f) =>
+    EditorView.decorations.from(f, (set) => {
+      const decos = excludedPositions(set).map((pos) =>
+        Decoration.line({ class: "fc-excluded-line" }).range(pos),
+      );
+      return Decoration.set(decos, true);
+    }),
+});
+
+const skipGutter = gutter({
+  class: "cm-skip-gutter",
+  markers: (v) => v.state.field(excludedField),
+  initialSpacer: () => skipMarker,
+  domEventHandlers: {
+    mousedown(view, line) {
+      view.dispatch({ effects: toggleExcludedLines.of([line.from]) });
+      return true;
+    },
+  },
+});
+
+function toggleSelectionExcluded(view: EditorView): boolean {
+  const { from, to } = view.state.selection.main;
+  const startLine = view.state.doc.lineAt(from).number;
+  const endLine = view.state.doc.lineAt(to).number;
+  const lineStarts: number[] = [];
+  for (let n = startLine; n <= endLine; n++) {
+    lineStarts.push(view.state.doc.line(n).from);
+  }
+  view.dispatch({ effects: toggleExcludedLines.of(lineStarts) });
+  return true;
+}
 
 const SENTENCE_END_RE = /[。．！？!?.]\s*$/;
 
@@ -202,6 +319,7 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
   {
     initialDoc,
     initialManual,
+    initialExcluded,
     results,
     sourceDoc,
     activeId,
@@ -209,6 +327,7 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
     onChange,
     onCursor,
     onManualChange,
+    onExcludedChange,
     onApprove,
     onApply,
     onSave,
@@ -218,8 +337,26 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
 ) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const callbacks = useRef({ onChange, onCursor, onManualChange, onApprove, onApply, onSave, citationLoader });
-  callbacks.current = { onChange, onCursor, onManualChange, onApprove, onApply, onSave, citationLoader };
+  const callbacks = useRef({
+    onChange,
+    onCursor,
+    onManualChange,
+    onExcludedChange,
+    onApprove,
+    onApply,
+    onSave,
+    citationLoader,
+  });
+  callbacks.current = {
+    onChange,
+    onCursor,
+    onManualChange,
+    onExcludedChange,
+    onApprove,
+    onApply,
+    onSave,
+    citationLoader,
+  };
   const citationsRef = useRef<CitationCandidate[]>(citations);
   citationsRef.current = citations;
 
@@ -230,6 +367,8 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
       state: EditorState.create({
         doc: initialDoc,
         extensions: [
+          excludedField,
+          skipGutter,
           basicSetup,
           markdown(),
           EditorState.languageData.of(() => [{ autocomplete: citationAutocomplete }]),
@@ -252,6 +391,11 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
               run: (v) => addSelection(v),
             },
             {
+              key: "Mod-Shift-x",
+              preventDefault: true,
+              run: (v) => toggleSelectionExcluded(v),
+            },
+            {
               key: "Mod-s",
               preventDefault: true,
               run: () => {
@@ -272,14 +416,29 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
             }
             const ranges = u.state.field(manualField);
             if (ranges !== u.startState.field(manualField)) callbacks.current.onManualChange(ranges);
+            if (u.state.field(excludedField) !== u.startState.field(excludedField)) {
+              callbacks.current.onExcludedChange(excludedLineNumbers(u.state));
+            }
           }),
         ],
       }),
     });
     viewRef.current = view;
+    const onLineNumberMouseDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest(".cm-lineNumbers .cm-gutterElement")) return;
+      const block = view.lineBlockAtHeight(e.clientY - view.documentTop);
+      view.dispatch({ effects: toggleExcludedLines.of([block.from]) });
+      e.preventDefault();
+    };
+    view.dom.addEventListener("mousedown", onLineNumberMouseDown);
     if (initialManual.length > 0) view.dispatch({ effects: resetManual.of(initialManual) });
-    return () => view.destroy();
-    // initialDoc/initialManual are only the starting content; the editor owns them afterwards
+    if (initialExcluded.length > 0) view.dispatch({ effects: resetExcludedLines.of(initialExcluded) });
+    return () => {
+      view.dom.removeEventListener("mousedown", onLineNumberMouseDown);
+      view.destroy();
+    };
+    // initialDoc/initialManual/initialExcluded are only the starting content; the editor owns them afterwards
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -293,6 +452,7 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
 
   useImperativeHandle(ref, () => ({
     addManualFromSelection: () => (viewRef.current ? addSelection(viewRef.current) : false),
+    toggleExcludedAtCursor: () => (viewRef.current ? toggleSelectionExcluded(viewRef.current) : false),
     setManualEnabled(id, enabled) {
       viewRef.current?.dispatch({ effects: updateManual.of({ id, enabled }) });
     },
@@ -305,7 +465,7 @@ export const EditorPane = forwardRef<EditorHandle, Props>(function EditorPane(
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: doc },
         selection: { anchor: 0 },
-        effects: [resetManual.of([]), setDecorations.of(Decoration.none)],
+        effects: [resetManual.of([]), resetExcludedLines.of([]), setDecorations.of(Decoration.none)],
         scrollIntoView: true,
       });
       view.focus();
