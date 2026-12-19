@@ -1,6 +1,6 @@
 import { suggest } from "../lib/api";
 import { formatProbability, styleOf } from "../lib/confidence";
-import { REVIEW_LABEL, REVIEW_NOTE, scopeNote, STATUS_LABEL } from "../lib/labels";
+import { REVIEW_LABEL, reviewNote, scopeNote, STATUS_LABEL } from "../lib/labels";
 import { LOADED_NOTE, loadLabel, unloadedKeys, type CitationLoader } from "../lib/loadCitations";
 import { canSuggest, suggestRequest } from "../lib/suggestion";
 import type { VerificationResult } from "../types/factcheck";
@@ -126,9 +126,10 @@ export function renderClaimTooltip(
   const unloaded = unloadedKeys(r);
   if (loader && unloaded.length) root.append(loadBox(unloaded, loader));
 
-  if (r.needs_review) {
+  const review = reviewNote(r);
+  if (review) {
     const box = el("div", "rounded bg-amber-50 px-2 py-1 text-amber-900");
-    box.append(el("span", "font-medium", `${REVIEW_LABEL}: `), document.createTextNode(REVIEW_NOTE));
+    box.append(el("span", "font-medium", `${REVIEW_LABEL}: `), document.createTextNode(review));
     root.append(box);
   }
 

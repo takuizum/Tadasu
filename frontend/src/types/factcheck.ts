@@ -78,7 +78,10 @@ export interface VerificationResult {
   evidence: Evidence[];
   /** The first this many items of `evidence` are the ones the verdict relies on */
   used_evidence: number;
-  /** "supported", but the second opinion (NLI model) sees a contradiction */
+  /**
+   * "supported", but the second opinion (NLI model) sees a contradiction; or the claim cites
+   * papers that do not settle it (unverified_reason "inconclusive"). See labels.reviewNote.
+   */
   needs_review: boolean;
   /** Set when checking failed (LLM or connection problem), as opposed to "no evidence" */
   error: string | null;
