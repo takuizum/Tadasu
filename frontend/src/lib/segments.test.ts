@@ -8,6 +8,13 @@ describe("splitParagraphs", () => {
     expect(paras.map((p) => p.text)).toEqual(["first line\nstill first", "second", "third"]);
     for (const p of paras) expect(doc.slice(p.from, p.from + p.text.length)).toBe(p.text);
   });
+
+  it("omits excluded lines while preserving exact offsets of surrounding lines", () => {
+    const doc = "1行目。\n2行目は除外。\n3行目。\n\n5行目は除外。";
+    const paras = splitParagraphs(doc, new Set([2, 5]));
+    expect(paras.map((p) => p.text)).toEqual(["1行目。", "3行目。"]);
+    for (const p of paras) expect(doc.slice(p.from, p.from + p.text.length)).toBe(p.text);
+  });
 });
 
 describe("segmentDocument", () => {

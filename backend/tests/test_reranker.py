@@ -93,3 +93,33 @@ def test_reranker_only_when_configured():
     assert make_reranker(settings(reranker_model=None)) is None
     assert make_reranker(settings(reranker_model="BAAI/bge-reranker-v2-m3-int8")) is not None
     assert sigmoid(0) == 0.5
+
+
+def test_high_similarity_vector_hit_is_protected_for_uncited_claim():
+    from app.services.embeddings import VectorIndex
+
+    class FixedVecEmbedder:
+        model = "fixed"
+
+        async def embed(self, texts: list[str], kind: str) -> list[list[float]]:
+            return [[1.0, 0.0] if "Transformer" in t else [0.0, 1.0] for t in texts]
+
+    class LowReranker:
+        model = "low"
+
+        async def score(self, query: str, passages: list[str]) -> list[float]:
+            return [0.05 for _ in passages]  # below reranker_min_score=0.1
+
+    s = SqliteStore(":memory:")
+    s.upsert_paper(
+        PaperMeta(path="t.pdf", title="Attention", citation_key="v2017"),
+        [(1, "The Transformer dispenses with convolutions entirely.")],
+    )
+    vectors = VectorIndex(s, FixedVecEmbedder())
+    asyncio.run(vectors.backfill())
+    r = Retriever(s, settings(reranker_min_score=0.1), vectors=vectors, reranker=LowReranker())
+    # Contradicting claim has high vector similarity (1.0 >= 0.55) so it survives reranker drop
+    ev = asyncio.run(r.retrieve(claim("Transformer は畳み込みだけで構成される。")))
+    assert len(ev) == 1 and ev[0].citation_key == "v2017"
+    # Off-topic claim has vector similarity 0.0 -> still dropped cleanly
+    assert asyncio.run(r.retrieve(claim("江戸幕府は1603年に開かれた。"))) == []

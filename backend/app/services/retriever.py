@@ -35,9 +35,33 @@ _SNIPPET_CHARS = 1200
 # a wrong claim left without evidence is never questioned
 _RELAX_SIMILARITY = 0.1
 _RELAXED_LIMIT = 3
+# High-similarity vector hits (>= vector_min_similarity + this margin) are protected from
+# being completely dropped by the cross-encoder reranker, which scores contradicting evidence low.
+_RERANK_PROTECT_MARGIN = 0.15
 # Passages per ranking when choosing papers to cite: one long paper can take many places
 _PAPER_SEARCH_PASSAGES = 100
 _RRF_K = 60  # standard Reciprocal Rank Fusion constant
+_MAX_CHUNKS_PER_UNCITED_PAPER = 2
+
+
+def _diversify_by_paper(
+    hits: list[ChunkHit], limit: int, max_per_paper: int = _MAX_CHUNKS_PER_UNCITED_PAPER
+) -> list[ChunkHit]:
+    """Keep at most `max_per_paper` chunks per paper first so one long paper cannot crowd out
+    others; backfill from overflow if fewer than `limit` chunks exist across distinct papers."""
+    picked: list[ChunkHit] = []
+    overflow: list[ChunkHit] = []
+    counts: dict[int, int] = {}
+    for h in hits:
+        n = counts.get(h.paper_id, 0)
+        if n < max_per_paper:
+            picked.append(h)
+            counts[h.paper_id] = n + 1
+            if len(picked) == limit:
+                return picked
+        else:
+            overflow.append(h)
+    return (picked + overflow)[:limit]
 
 
 def query_text(claim: Claim) -> str:
@@ -156,25 +180,36 @@ class Retriever:
             return_exceptions=True,
         )
         evidence: list[Evidence] = []
-        for name, result in (("local", local), ("web", web)):
-            if isinstance(result, BaseException):
-                log.warning("%s search failed: %s", name, result)
-            else:
-                evidence.extend(result)
+        protected: set[int] = set()
+        if isinstance(local, BaseException):
+            log.warning("local search failed: %s", local)
+        else:
+            local_ev, protected = local
+            evidence.extend(local_ev)
+        if isinstance(web, BaseException):
+            log.warning("web search failed: %s", web)
+        else:
+            evidence.extend(web)
         nothing = not evidence and not isinstance(local, BaseException)
         if nothing and query_vecs and not claim.citation_keys:
             evidence = await asyncio.to_thread(self._search_relaxed, query_vecs)
         if self.reranker and evidence:
-            evidence = await self._rerank(claim, queries, evidence)
+            evidence = await self._rerank(claim, queries, evidence, protected)
         return cap_evidence(evidence, claim.citation_keys, self.settings.max_evidence)
 
     async def _rerank(
-        self, claim: Claim, queries: list[str], evidence: list[Evidence]
+        self,
+        claim: Claim,
+        queries: list[str],
+        evidence: list[Evidence],
+        protected: set[int] = frozenset(),  # type: ignore[assignment]
     ) -> list[Evidence]:
         """Drop evidence the cross-encoder judges unrelated; best first.
 
         The best passage of each cited paper is always kept: the author says it is relevant,
         and one that contradicts the claim scores low exactly when it matters most.
+        For uncited claims, the best high-similarity vector hit (if any) is also protected so
+        contradicting evidence is not silently dropped.
         """
         try:
             snippets = [e.snippet for e in evidence]
@@ -189,10 +224,16 @@ class Retriever:
             key: max((s for ev, s in zip(evidence, scores, strict=True) if ev.citation_key == key))
             for key in cited & {ev.citation_key for ev in evidence}
         }
-        kept = [
-            ev.model_copy(update={"score": round(s, 3)})
-            for ev, s in zip(evidence, scores, strict=True)
+        keep_idx = {
+            i
+            for i, (ev, s) in enumerate(zip(evidence, scores, strict=True))
             if s >= self.settings.reranker_min_score or s == best.get(ev.citation_key)
+        }
+        if protected and not (keep_idx & protected):
+            best_protected = max(protected, key=lambda i: scores[i])
+            keep_idx.add(best_protected)
+        kept = [
+            evidence[i].model_copy(update={"score": round(scores[i], 3)}) for i in sorted(keep_idx)
         ]
         kept.sort(key=lambda ev: -ev.score)
         return kept
@@ -200,19 +241,27 @@ class Retriever:
     # ---- local ----------------------------------------------------------------------------
 
     def _ranked(
-        self, q: str, query_vecs: list[list[float]], key: str | None, limit: int | None = None
+        self,
+        q: str,
+        query_vecs: list[list[float]],
+        key: str | None,
+        limit: int | None = None,
+        high_vec_ids: set[int] | None = None,
     ) -> list[ChunkHit]:
         limit = limit or self.settings.evidence_per_source
-        rankings = [self.store.search_fts(q, limit=limit * 2, citation_key=key)]
+        pool = min(max(limit * 6, 30), max(limit * 2, 100))
+        rankings = [self.store.search_fts(q, limit=pool, citation_key=key)]
         min_sim = self.settings.vector_min_similarity
+        protect_sim = min_sim + _RERANK_PROTECT_MARGIN
         for query_vec in query_vecs:
-            rankings.append(
-                [
-                    h
-                    for h in self.store.search_vec(query_vec, limit=limit * 2, citation_key=key)
-                    if h.score >= min_sim
-                ]
-            )
+            vec_hits = [
+                h
+                for h in self.store.search_vec(query_vec, limit=pool, citation_key=key)
+                if h.score >= min_sim
+            ]
+            if high_vec_ids is not None:
+                high_vec_ids.update(h.chunk_id for h in vec_hits if h.score >= protect_sim)
+            rankings.append(vec_hits)
         return fuse(rankings, limit)
 
     def _search_relaxed(self, query_vecs: list[list[float]]) -> list[Evidence]:
@@ -223,21 +272,35 @@ class Retriever:
         ]
         return [_evidence(h) for h in fuse(rankings, _RELAXED_LIMIT)]
 
-    def _search_local(self, claim: Claim, query_vecs: list[list[float]]) -> list[Evidence]:
+    def _search_local(
+        self, claim: Claim, query_vecs: list[list[float]]
+    ) -> tuple[list[Evidence], set[int]]:
         q = query_text(claim)
         limit = self.settings.evidence_per_source
         if not claim.citation_keys:
-            return [_evidence(h) for h in self._ranked(q, query_vecs, None)]
-        hits: dict[int, ChunkHit] = {}
-        for key in claim.citation_keys:
-            # A Japanese claim shares no words with the English paper it cites: without a hit,
-            # show the verifier that paper's abstract / opening instead of nothing
-            key_hits = self._ranked(q, query_vecs, key) or self.store.get_fallback_chunks(
-                key, limit=min(2, limit)
+            high_vec_ids: set[int] = set()
+            ranked = self._ranked(
+                q, query_vecs, None, limit=max(limit * 3, 15), high_vec_ids=high_vec_ids
             )
+            chosen = _diversify_by_paper(ranked, limit)
+            protected = {i for i, h in enumerate(chosen) if h.chunk_id in high_vec_ids}
+            return [_evidence(h) for h in chosen], protected
+        hits: dict[int, ChunkHit] = {}
+        fallback_target = min(2, limit)
+        for key in claim.citation_keys:
+            # A Japanese claim shares no words with the English paper it cites: without a hit
+            # (or with only a single FTS-only hit when vectors are off), include the paper's
+            # abstract / opening chunks as fallback.
+            key_hits = self._ranked(q, query_vecs, key)
+            if not key_hits or (not query_vecs and len(key_hits) < fallback_target):
+                existing = {h.chunk_id for h in key_hits}
+                for fb in self.store.get_fallback_chunks(key, limit=fallback_target):
+                    if fb.chunk_id not in existing and len(key_hits) < fallback_target:
+                        key_hits.append(fb)
+                        existing.add(fb.chunk_id)
             for h in key_hits:
                 hits.setdefault(h.chunk_id, h)
-        return [_evidence(h) for h in hits.values()]
+        return [_evidence(h) for h in hits.values()], set()
 
     # ---- web ------------------------------------------------------------------------------
 
@@ -286,22 +349,32 @@ class Retriever:
         headers = {}
         if self.settings.semantic_scholar_api_key:
             headers["x-api-key"] = self.settings.semantic_scholar_api_key
+        limit = self.settings.evidence_per_source
         r = await client.get(
             "https://api.semanticscholar.org/graph/v1/paper/search",
             params={
                 "query": q[:300],
-                "limit": self.settings.evidence_per_source,
-                "fields": "title,abstract,url,year",
+                "limit": limit * 2,
+                "fields": "title,abstract,tldr,url,year",
             },
             headers=headers,
         )
         r.raise_for_status()
-        return [
-            Evidence(
-                source="web",
-                title=f"{p.get('title', '')} ({p.get('year') or 'n.d.'})",
-                snippet=(p.get("abstract") or "")[:_SNIPPET_CHARS],
-                url=p.get("url"),
+        out: list[Evidence] = []
+        for p in r.json().get("data", []):
+            tldr = p.get("tldr")
+            tldr_text = tldr.get("text") if isinstance(tldr, dict) else ""
+            snippet = (p.get("abstract") or tldr_text or "").strip()
+            if not snippet:
+                continue
+            out.append(
+                Evidence(
+                    source="web",
+                    title=f"{p.get('title', '')} ({p.get('year') or 'n.d.'})",
+                    snippet=snippet[:_SNIPPET_CHARS],
+                    url=p.get("url"),
+                )
             )
-            for p in r.json().get("data", [])
-        ]
+            if len(out) >= limit:
+                break
+        return out

@@ -38,27 +38,54 @@ export async function manualSegments(doc: string, ranges: ManualRange[]): Promis
   return Promise.all(
     live.map(async (r) => {
       const text = doc.slice(r.from, r.to);
-      const para = paras.find((p) => p.from <= r.from && r.to <= p.from + p.text.length);
+      const para = paras.find((p) => p.from <= r.from && r.from < p.from + p.text.length);
+      const context = para
+        ? r.to <= para.from + para.text.length
+          ? para.text
+          : doc.slice(para.from, r.from) || undefined
+        : undefined;
       const scope = scopeAt(scopes, r.from);
       return {
         hash: await sha256Hex(hashInput(`manual\u0000${text}`, scope)),
         text,
         from: r.from,
         forced: true,
-        context: para?.text,
+        context,
         scope,
       };
     }),
   );
 }
 
-export function splitParagraphs(doc: string): { text: string; from: number }[] {
+export function splitParagraphs(
+  doc: string,
+  excludedLines?: ReadonlySet<number>,
+): { text: string; from: number }[] {
   const out: { text: string; from: number }[] = [];
-  // A paragraph starts at a non-blank line and runs until a blank (or whitespace-only) line
-  const re = /[^\n]*\S[^\n]*(?:\n(?![ \t]*(?:\n|$))[^\n]*)*/g;
-  for (const m of doc.matchAll(re)) {
-    if (m[0].trim()) out.push({ text: m[0], from: m.index });
+  if (!excludedLines || excludedLines.size === 0) {
+    // A paragraph starts at a non-blank line and runs until a blank (or whitespace-only) line
+    const re = /[^\n]*\S[^\n]*(?:\n(?![ \t]*(?:\n|$))[^\n]*)*/g;
+    for (const m of doc.matchAll(re)) {
+      if (m[0].trim()) out.push({ text: m[0], from: m.index });
+    }
+    return out;
   }
+  let start = -1;
+  let end = -1;
+  let offset = 0;
+  const lines = doc.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (!excludedLines.has(i + 1) && line.trim()) {
+      if (start === -1) start = offset;
+      end = offset + line.length;
+    } else if (start !== -1) {
+      out.push({ text: doc.slice(start, end), from: start });
+      start = -1;
+    }
+    offset += line.length + 1;
+  }
+  if (start !== -1) out.push({ text: doc.slice(start, end), from: start });
   return out;
 }
 
@@ -67,9 +94,12 @@ export async function sha256Hex(text: string): Promise<string> {
   return Array.from(new Uint8Array(buf), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function segmentDocument(doc: string): Promise<DocSegment[]> {
+export async function segmentDocument(
+  doc: string,
+  excludedLines?: ReadonlySet<number>,
+): Promise<DocSegment[]> {
   const scopes = sectionScopes(doc);
-  const paras = splitParagraphs(doc).map((p) => ({ ...p, scope: scopeAt(scopes, p.from) }));
+  const paras = splitParagraphs(doc, excludedLines).map((p) => ({ ...p, scope: scopeAt(scopes, p.from) }));
   const hashes = await Promise.all(paras.map((p) => sha256Hex(hashInput(p.text, p.scope))));
   return paras.map((p, i) => ({ ...p, hash: hashes[i] }));
 }

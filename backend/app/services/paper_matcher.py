@@ -18,6 +18,7 @@ from pathlib import Path
 from app.services.bibtex import BibEntry
 
 MIN_PREFIX_CHARS = 20  # a truncated title shorter than this is too ambiguous to trust
+_DOI_RE = re.compile(r"\b10\.\d{4,9}/[^\s\"'<>)\],;]+", re.IGNORECASE)
 
 
 def normalize(s: str) -> str:
@@ -30,21 +31,18 @@ class PaperLibrary:
     def __init__(self, entries: list[BibEntry]) -> None:
         self.entries = list(entries)
         self.by_file: dict[str, list[BibEntry]] = {}
+        self.by_doi: dict[str, list[BibEntry]] = {}
         self.titled: list[tuple[str, BibEntry]] = []
         for e in entries:
             for f in e.files:
                 self.by_file.setdefault(normalize(Path(f).stem), []).append(e)
+            if e.doi:
+                self.by_doi.setdefault(e.doi.lower(), []).append(e)
             if e.title:
                 self.titled.append((normalize(e.title), e))
 
-    def match(self, pdf: Path) -> BibEntry | None:
-        stem = pdf.stem
-        by_file = self.by_file.get(normalize(stem), [])
-        if len(by_file) == 1:
-            return by_file[0]
-
-        title_part = stem.split(" - ", 1)[1] if " - " in stem else stem
-        nt = normalize(title_part)
+    def _match_title(self, candidate_title: str, stem: str) -> BibEntry | None:
+        nt = normalize(candidate_title)
         if not nt:
             return None
         candidates = [
@@ -56,3 +54,29 @@ class PaperLibrary:
             years = {int(y) for y in re.findall(r"(?<!\d)(?:19|20)\d{2}(?!\d)", stem)}
             candidates = [e for e in candidates if e.year in years]
         return candidates[0] if len(candidates) == 1 else None
+
+    def match(self, pdf: Path) -> BibEntry | None:
+        stem = pdf.stem
+        by_file = self.by_file.get(normalize(stem), [])
+        if len(by_file) == 1:
+            return by_file[0]
+
+        if " - " in stem:
+            after = stem.split(" - ", 1)[1]
+            if hit := self._match_title(after, stem):
+                return hit
+            # Authorless title containing ':' (Paperpile turns ':' into ' - ')
+            return self._match_title(stem, stem)
+        return self._match_title(stem, stem)
+
+    def match_doi(self, text: str) -> BibEntry | None:
+        """Match a paper uniquely by a DOI found in its opening text."""
+        found: dict[str, BibEntry] = {}
+        for m in _DOI_RE.finditer(text):
+            doi = m.group().rstrip(".").lower()
+            entries = self.by_doi.get(doi, [])
+            if len(entries) == 1:
+                found[entries[0].key] = entries[0]
+            elif len(entries) > 1:
+                return None
+        return next(iter(found.values())) if len(found) == 1 else None

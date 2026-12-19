@@ -186,14 +186,28 @@ def _is_only_citations(text: str) -> bool:
     return bool(extract_citation_keys(text)) and not re.search(r"\w", without_citations(text))
 
 
+def _text_blocks(text: str) -> list[tuple[int, int]]:
+    """Merge consecutive plain continuation lines (soft-wrapped paragraphs) into single blocks
+    so a sentence wrapped across lines stays intact while keeping list/quote lines apart."""
+    blocks: list[tuple[int, int]] = []
+    for start, end in _text_lines(text):
+        if blocks:
+            gap = text[blocks[-1][1] : start]
+            if gap.count("\n") == 1 and not gap.strip():
+                blocks[-1] = (blocks[-1][0], end)
+                continue
+        blocks.append((start, end))
+    return blocks
+
+
 def split_sentences(text: str) -> list[tuple[int, int]]:
     """Return (start, end) spans of sentences, trimmed of surrounding whitespace.
 
-    A citation belongs to the sentence it is in. One after the last period of a line
+    A citation belongs to the sentence it is in. One after the last period of a block
     ("…した。[@key]") belongs to that last sentence; between two sentences, to the second.
     """
     spans: list[tuple[int, int]] = []
-    for line_start, line_end in _text_lines(text):
+    for line_start, line_end in _text_blocks(text):
         line = text[line_start:line_end]
         ends = [m.end() for m in _SENTENCE_END_RE.finditer(line) if _ends_sentence(line, m)]
         begin = 0
@@ -223,7 +237,10 @@ def previous_sentence(claim: Claim, paragraph: str | None) -> str | None:
         return None
     start = claim.start
     if paragraph[start : start + len(claim.text)] != claim.text:  # selected span: offset differs
-        start = paragraph.find(claim.text)
+        pos = paragraph.find(claim.text)
+        # If paragraph is already the preceding text (e.g. cross-paragraph manual selection),
+        # every sentence in it precedes the claim.
+        start = pos if pos >= 0 else len(paragraph)
     before = [(s, e) for s, e in split_sentences(paragraph) if e <= start]
     if not before:
         return None

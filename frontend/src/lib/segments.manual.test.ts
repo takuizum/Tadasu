@@ -18,4 +18,11 @@ describe("manualSegments", () => {
     expect(whole[0].text).toBe(paras[0].text);
     expect(whole[0].hash).not.toBe(paras[0].hash);
   });
+
+  it("preserves preceding text as context when a manual range crosses a paragraph break", async () => {
+    const multi = "Intro sentence. Start of span\n\nEnd of span.";
+    const from = multi.indexOf("Start of span");
+    const [seg] = await manualSegments(multi, [{ id: "x", from, to: multi.length, enabled: true }]);
+    expect(seg.context).toBe("Intro sentence. ");
+  });
 });
