@@ -41,13 +41,14 @@ export function useFactCheck(
   sentenceEnded: boolean,
   manual: ManualRange[],
   approved: ReadonlySet<string>,
-): FactCheckState & { recheckAll(): void } {
+  excludedLines: readonly number[] = [],
+): FactCheckState & { recheckAll(): void; recheckAt(pos: number): void } {
   const cache = useRef(new ResultCache()).current;
   const esRef = useRef<EventSource | null>(null);
   const inflightRef = useRef<string[]>([]);
   const runIdRef = useRef(0);
-  const inputs = useRef({ doc, manual, approved });
-  inputs.current = { doc, manual, approved };
+  const inputs = useRef({ doc, manual, approved, excludedLines });
+  inputs.current = { doc, manual, approved, excludedLines };
   const [state, setState] = useState<FactCheckState>({
     results: [],
     sourceDoc: "",
@@ -64,8 +65,12 @@ export function useFactCheck(
   }, [cache]);
 
   const segmentsOf = useCallback(async (): Promise<[string, DocSegment[]]> => {
-    const { doc: text, manual: ranges } = inputs.current;
-    const [paras, spans] = await Promise.all([segmentDocument(text), manualSegments(text, ranges)]);
+    const { doc: text, manual: ranges, excludedLines: skipped } = inputs.current;
+    const excludedSet = skipped.length > 0 ? new Set(skipped) : undefined;
+    const [paras, spans] = await Promise.all([
+      segmentDocument(text, excludedSet),
+      manualSegments(text, ranges),
+    ]);
     return [text, [...paras, ...spans]];
   }, []);
 
@@ -151,9 +156,9 @@ export function useFactCheck(
     return () => clearTimeout(t);
   }, [doc, sentenceEnded, run]);
 
-  // A range added/toggled or an approval changed: act now. Range positions move on every
-  // edit, so key on identity/enabled only; the typing effect covers text changes.
+  // A range added/toggled, excluded line toggled, or an approval changed: act now.
   const manualKey = manual.map((r) => `${r.id}:${r.enabled}`).join(",");
+  const excludedKey = excludedLines.join(",");
   const prevApproved = useRef(approved);
   useEffect(() => {
     const revoked = [...prevApproved.current].filter((t) => !approved.has(t));
@@ -164,7 +169,7 @@ export function useFactCheck(
         cache.forget(segments.filter((s) => revoked.some((t) => s.text.includes(t))).map((s) => s.hash));
       }
     });
-  }, [manualKey, approved, run, cache]);
+  }, [manualKey, excludedKey, approved, run, cache]);
 
   useEffect(() => cancelStream, [cancelStream]);
 
@@ -175,5 +180,16 @@ export function useFactCheck(
     void run();
   }, [cache, cancelStream, run]);
 
-  return { ...state, recheckAll };
+  // Re-check only the segment(s) containing `pos` (e.g. cursor position shortcut)
+  const recheckAt = useCallback(
+    (pos: number) => {
+      void run((segments) => {
+        const hits = segments.filter((s) => s.from <= pos && pos <= s.from + s.text.length);
+        if (hits.length > 0) cache.forget(hits.map((s) => s.hash));
+      });
+    },
+    [cache, run],
+  );
+
+  return { ...state, recheckAll, recheckAt };
 }

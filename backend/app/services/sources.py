@@ -15,7 +15,7 @@ import httpx
 import pymupdf
 import trafilatura
 
-from app.services.indexer import chunk_text
+from app.services.indexer import chunk_pages, chunk_text
 
 MAX_BYTES = 30 * 1024 * 1024
 # Wikimedia and academic sites require a truthful client identifier with a project/contact URL
@@ -49,11 +49,7 @@ def pdf_to_source(data: bytes, fallback_title: str) -> ExtractedSource:
     try:
         with pymupdf.open(stream=data, filetype="pdf") as doc:
             meta_title = (doc.metadata or {}).get("title")
-            pages = [
-                (n, chunk)
-                for n, page in enumerate(doc, start=1)
-                for chunk in chunk_text(page.get_text())
-            ]
+            pages = chunk_pages((n, page.get_text()) for n, page in enumerate(doc, start=1))
     except Exception as e:
         raise SourceError(f"PDFを読み込めませんでした: {e}") from e
     if not pages:

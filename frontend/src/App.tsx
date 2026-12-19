@@ -6,6 +6,7 @@ import { NoticeBanner } from "./components/NoticeBanner";
 import { ReviewPanel } from "./components/ReviewPanel";
 import { SetupGuide } from "./components/SetupGuide";
 import { SettingsPanel } from "./components/SettingsPanel";
+import { ShortcutsModal } from "./components/ShortcutsModal";
 import { SourcesPanel } from "./components/SourcesPanel";
 import { type Scope, StatusBar } from "./components/StatusBar";
 import { approvalKey, useFactCheck } from "./hooks/useFactCheck";
@@ -17,6 +18,7 @@ import { type FileHandle, openTextFile, saveTextFile } from "./lib/fileAccess";
 import { buildNotices } from "./lib/notices";
 import type { ManualRange } from "./lib/segments";
 import { rememberClosed, shouldShowGuide } from "./lib/setup";
+import { matchShortcut } from "./lib/shortcuts";
 import type { CitationCandidate, PlacedResult, SystemDiagnostics } from "./types/factcheck";
 
 const APPROVED_STORAGE_KEY = "tadasu.approved";
@@ -65,13 +67,16 @@ export default function App() {
   const [citations, setCitations] = useState<CitationCandidate[]>([]);
   const [tab, setTab] = useState<"results" | "review" | "sources" | "settings">("results");
   const [manual, setManual] = useState<ManualRange[]>(restored.manual);
+  const [excludedLines, setExcludedLines] = useState<number[]>(restored.excludedLines);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   // Claim texts the user marked OK; kept across reloads
   const [approved, setApproved] = useState<ReadonlySet<string>>(loadApproved);
-  const { results, sourceDoc, status, progress, error, recheckAll } = useFactCheck(
+  const { results, sourceDoc, status, progress, error, recheckAll, recheckAt } = useFactCheck(
     doc,
     sentenceEnded,
     manual,
     approved,
+    excludedLines,
   );
 
   useEffect(() => {
@@ -85,11 +90,11 @@ export default function App() {
   // Autosave to the browser so a reload never loses text
   useEffect(() => {
     const t = setTimeout(
-      () => saveDocument({ doc, manual, fileName: file.name, savedDoc }),
+      () => saveDocument({ doc, manual, excludedLines, fileName: file.name, savedDoc }),
       AUTOSAVE_DELAY_MS,
     );
     return () => clearTimeout(t);
-  }, [doc, manual, file.name, savedDoc]);
+  }, [doc, manual, excludedLines, file.name, savedDoc]);
 
   const dirty = file.name !== null && doc !== savedDoc;
   const docRef = useRef(doc);
@@ -225,6 +230,100 @@ export default function App() {
     if (!ok) alert("本文が変更されているため適用できませんでした。再検証を待ってください。");
   };
 
+  const jumpFlagged = (dir: 1 | -1) => {
+    const targets = results.filter((r) => isListed(r));
+    if (targets.length === 0) return;
+    const picked =
+      dir === 1
+        ? (targets.find((r) => r.from > cursor) ?? targets[0])
+        : ([...targets].reverse().find((r) => r.from < cursor) ?? targets[targets.length - 1]);
+    setTab("results");
+    setActiveId(picked.key);
+    editorRef.current?.reveal(picked.from);
+  };
+
+  const approveAtCursor = () => {
+    const hit =
+      results.find((r) => r.from <= cursor && cursor <= r.to) ??
+      (activeId ? results.find((r) => r.key === activeId) : undefined);
+    if (hit) approve(hit);
+  };
+
+  const shortcutActions = useRef({
+    save,
+    openFile,
+    jumpFlagged,
+    recheckAt,
+    retry,
+    approveAtCursor,
+    cursor,
+  });
+  shortcutActions.current = {
+    save,
+    openFile,
+    jumpFlagged,
+    recheckAt,
+    retry,
+    approveAtCursor,
+    cursor,
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented) return;
+      const action = matchShortcut(e);
+      if (!action) return;
+      e.preventDefault();
+      const a = shortcutActions.current;
+      switch (action) {
+        case "save":
+          void a.save(false);
+          break;
+        case "saveAs":
+          void a.save(true);
+          break;
+        case "open":
+          void a.openFile();
+          break;
+        case "nextFlagged":
+          a.jumpFlagged(1);
+          break;
+        case "prevFlagged":
+          a.jumpFlagged(-1);
+          break;
+        case "recheckCursor":
+          a.recheckAt(a.cursor);
+          break;
+        case "recheckAll":
+          a.retry();
+          break;
+        case "approveCursor":
+          a.approveAtCursor();
+          break;
+        case "toggleExclude":
+          editorRef.current?.toggleExcludedAtCursor();
+          break;
+        case "tab1":
+          setTab("results");
+          break;
+        case "tab2":
+          setTab("review");
+          break;
+        case "tab3":
+          setTab("sources");
+          break;
+        case "tab4":
+          setTab("settings");
+          break;
+        case "help":
+          setShortcutsOpen((prev) => !prev);
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   return (
     <div className="flex h-full flex-col">
       <main className="grid min-h-0 flex-1 grid-cols-[3fr_2fr]">
@@ -252,6 +351,14 @@ export default function App() {
               {file.name ?? "（未保存の文書・ブラウザに自動保存）"}
               {dirty && <span className="ml-1 text-amber-600">● 未保存の変更</span>}
             </span>
+            <button
+              type="button"
+              onClick={() => setShortcutsOpen(true)}
+              title="キーボードショートカット一覧（⌘/）"
+              className="ml-auto shrink-0 rounded px-2 py-1 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            >
+              ショートカット (⌘/)
+            </button>
           </div>
           <div className="flex items-center gap-2 border-b border-slate-200 bg-slate-50 px-3 py-1 text-xs">
             <button
@@ -263,7 +370,7 @@ export default function App() {
               選択範囲を検証（⌘⇧Enter）
             </button>
             <span className="text-slate-500">
-              色が付くのは「不確か」「疑わしい」文だけです。どの文もマウスを乗せると詳細が出ます。
+              行番号クリック（⌘⇧X）でチェック除外できます。色が付くのは「不確か」「疑わしい」文だけです。
             </span>
           </div>
           <div className="min-h-0 flex-1">
@@ -271,6 +378,7 @@ export default function App() {
             ref={editorRef}
             initialDoc={restored.doc}
             initialManual={restored.manual}
+            initialExcluded={restored.excludedLines}
             results={results}
             sourceDoc={sourceDoc}
             activeId={activeId}
@@ -278,6 +386,7 @@ export default function App() {
             onChange={onChange}
             onCursor={onCursor}
             onManualChange={setManual}
+            onExcludedChange={setExcludedLines}
             onApprove={approve}
             onApply={onApply}
             onSave={onSave}
@@ -327,7 +436,7 @@ export default function App() {
                 onAutoCiteChange={setAutoCite}
                 citationSearch={citationSearch}
                 onCite={(r, key) => onApply(r, withCitation(r.claim.text, key, isLatex(doc)))}
-                onSelect={(r) => setActiveId(r.claim.id)}
+                onSelect={(r) => setActiveId(r.key)}
                 onApply={onApply}
                 onApprove={approve}
                 citationLoader={citationLoader}
@@ -367,6 +476,7 @@ export default function App() {
           }}
         />
       )}
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
       <StatusBar
         status={status}
         progress={progress}

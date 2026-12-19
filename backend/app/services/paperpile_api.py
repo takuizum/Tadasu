@@ -24,6 +24,7 @@ from app.db.sqlite_store import PaperMeta, SqliteStore
 from app.services.indexer import (
     API_PREFIX,
     IndexStats,
+    chunk_pages,
     chunk_text,
     sync_abstracts,
 )
@@ -161,15 +162,15 @@ def parse_reference(raw: dict[str, Any]) -> CloudReference | None:
 
 
 def extract_pdf_text(data: bytes) -> list[tuple[int, str]]:
-    """Chunks by page, without annotations: the user's own notes are not evidence."""
-    chunks: list[tuple[int, str]] = []
+    """Chunk PDF pages across boundaries, without annotations (user notes are not evidence)."""
+    page_texts: list[tuple[int, str]] = []
     with pymupdf.open(stream=data, filetype="pdf") as doc:
         for page_no, page in enumerate(doc, start=1):
             annotation = page.first_annot
             while annotation:
                 annotation = page.delete_annot(annotation)
-            chunks += [(page_no, c) for c in chunk_text(page.get_text())]
-    return chunks
+            page_texts.append((page_no, page.get_text()))
+    return chunk_pages(page_texts)
 
 
 def _error_message(resp: httpx.Response) -> str:

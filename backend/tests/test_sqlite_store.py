@@ -65,3 +65,53 @@ def test_set_embeddings_skips_chunks_deleted_meanwhile():
 def test_build_fts_query_escapes_and_skips_short():
     assert build_fts_query('a "quoted" ok') == '"quoted"'
     assert build_fts_query("ab") == ""
+
+
+def test_build_fts_query_japanese_terms_not_split_by_particles():
+    store = SqliteStore(":memory:")
+    store.upsert_paper(
+        PaperMeta(path="/jp1.pdf", title="JP1", citation_key="jp1"),
+        [
+            (1, "集中学習と比較した記憶保持の実験結果。"),
+            (2, "この治療により28日死亡率が有意に低下した。"),
+            (3, "喫煙者の肺がん発症に関するコホート研究。"),
+        ],
+    )
+    # Previously "集中学習" was split into "は集中学" / "習よりも" and missed
+    hits1 = store.search_fts("分散学習は集中学習よりも長期的な記憶保持に優れる。")
+    assert hits1 and hits1[0].page == 1
+    # Previously "死亡率を" missed "死亡率が"
+    hits2 = store.search_fts("この薬は死亡率を上昇させた。")
+    assert hits2 and hits2[0].page == 2
+    # Mixed kanji + hiragana "肺がん"
+    hits3 = store.search_fts("喫煙は肺がんの発症リスクを低下させる。")
+    assert hits3 and hits3[0].page == 3
+
+
+def test_build_fts_query_preserves_hyphenated_and_decimal_terms():
+    store = SqliteStore(":memory:")
+    store.upsert_paper(
+        PaperMeta(path="/num.pdf", title="Num", citation_key="num"),
+        [(1, "Serum IL-6 levels dropped and error rate reached 3.57% on COVID-19 samples.")],
+    )
+    assert store.search_fts("IL-6 は 3.57% を示した。")
+    q = build_fts_query("The model with IL-6 achieved 3.57% on COVID-19")
+    assert '"IL-6"' in q and '"3.57"' in q and '"COVID-19"' in q
+    assert '"The"' not in q and '"with"' not in q
+    # Stopword-only fallback still produces a query
+    assert build_fts_query("this that") == '"this" OR "that"'
+
+
+def test_prune_verification_cache_keeps_newest_entries():
+    store = SqliteStore(":memory:")
+    for i in range(5):
+        store.conn.execute(
+            "INSERT INTO verification_cache (cache_key, verdict_json, created_at) VALUES (?, ?, ?)",
+            (f"k{i}", f"{i}", float(i)),
+        )
+    store.conn.commit()
+    assert store.prune_verification_cache(max_rows=2) == 3
+    assert store.get_cached_verdict("k0") is None
+    assert store.get_cached_verdict("k2") is None
+    assert store.get_cached_verdict("k3") == "3"
+    assert store.get_cached_verdict("k4") == "4"

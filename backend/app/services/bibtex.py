@@ -51,6 +51,9 @@ _SPECIAL_MACROS = {
 _SYM_ACCENT_RE = re.compile(r"""\\(["'`^~=.])(?:\{([A-Za-z])\}|([A-Za-z]))""")
 _LET_ACCENT_RE = re.compile(r"""\\([uvHckr])(?:\{([A-Za-z])\}|\s+([A-Za-z]))""")
 _SPECIAL_MACRO_RE = re.compile(r"\\(aa|AA|ae|AE|oe|OE|ss|o|O|l|L)(?![A-Za-z])")
+_TEXT_MACRO_RE = re.compile(
+    r"\\(?:emph|textit|textbf|textrm|texttt|textsc|textsf|textup|textmd|underline|mbox)(?![A-Za-z])"
+)
 _DOI_PREFIX_RE = re.compile(r"^(?:https?://(?:dx\.)?doi\.org/|doi:\s*)", re.IGNORECASE)
 
 
@@ -134,6 +137,7 @@ def clean_latex(s: str) -> str:
         s,
     )
     s = _SPECIAL_MACRO_RE.sub(lambda m: _SPECIAL_MACROS[m.group(1)], s)
+    s = _TEXT_MACRO_RE.sub("", s)
     s = s.replace("---", "—").replace("--", "–").replace("~", " ")
     s = s.replace(r"\&", "&").replace(r"\%", "%").replace(r"\_", "_")
     return " ".join(strip_braces(s).split())

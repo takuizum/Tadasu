@@ -127,6 +127,8 @@ export interface CitationSearchResponse {
 
 /** A result placed at absolute document positions (computed from the current segments). */
 export interface PlacedResult extends VerificationResult {
+  /** Unique per document placement (two identical paragraphs have different `from` offsets) */
+  key: string;
   from: number;
   to: number;
   /** Result of a range the user selected for checking (frontend only) */
