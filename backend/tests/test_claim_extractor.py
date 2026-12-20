@@ -173,3 +173,23 @@ def test_section_citations_go_to_uncited_sentences_and_selected_spans():
     # Nothing that reads as a citation: no change
     [plain, _] = extract_claims(Segment(hash="h", text=text, scope="参考文献"))
     assert plain.citation_keys == [] and not plain.section_citation
+
+
+def test_soft_wrapped_sentence_stays_single_claim_with_citation():
+    jp = "Transformer は再帰構造を使わず、\n注意機構だけで系列を処理する [@Vaswani2017]。"
+    claims = extract_claims(Segment(hash="h", text=jp))
+    assert len(claims) == 1
+    assert jp[claims[0].start : claims[0].end] == jp
+    assert claims[0].citation_keys == ["Vaswani2017"]
+
+    en = "The Transformer relies solely on\nattention mechanisms [@Vaswani2017]. Next sentence."
+    en_claims = extract_claims(Segment(hash="h", text=en))
+    assert len(en_claims) == 2
+    assert en_claims[0].citation_keys == ["Vaswani2017"]
+
+    # Wrapped list item stays one claim, separate list items stay separate
+    bullets = "- 喫煙は肺がんの発症リスクを\n  高める。\n- 運動は糖尿病のリスクを下げる。"
+    assert texts(bullets) == [
+        "喫煙は肺がんの発症リスクを\n  高める。",
+        "運動は糖尿病のリスクを下げる。",
+    ]

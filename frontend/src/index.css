@@ -31,6 +31,48 @@ body,
   border-radius: 2px;
 }
 
+/* Line excluded from fact-checking via the gutter toggle */
+.fc-excluded-line {
+  background-color: rgb(241 245 249 / 0.75); /* slate-100 */
+  color: rgb(148 163 184); /* slate-400 */
+}
+.cm-skip-gutter {
+  width: 18px;
+  cursor: pointer;
+}
+.cm-skip-gutter .cm-gutterElement {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  cursor: pointer;
+}
+.cm-skip-gutter .cm-gutterElement:hover::after {
+  content: "–";
+  color: rgb(148 163 184);
+  font-size: 11px;
+  line-height: 1;
+}
+.cm-skip-gutter .cm-gutterElement:has(.fc-skip-marker):hover::after {
+  content: none;
+}
+.fc-skip-marker {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 13px;
+  height: 13px;
+  border-radius: 9999px;
+  background-color: rgb(203 213 225); /* slate-300 */
+  color: rgb(71 85 105); /* slate-600 */
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1;
+}
+.cm-lineNumbers .cm-gutterElement {
+  cursor: pointer;
+}
+
 /* Hover card (components/claimTooltip.ts) */
 .cm-tooltip.cm-tooltip-hover {
   border: none;

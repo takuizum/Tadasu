@@ -143,3 +143,96 @@ def test_auto_sync_watcher_runs_initial_pass_and_stops_cleanly(tmp_path):
     assert state.paperpile_last_sync is not None
     assert state.paperpile_last_sync.indexed == 1
     assert store.paperpile_counts().linked_papers == 1
+
+
+def test_uncited_local_search_diversifies_across_papers():
+    store = SqliteStore(":memory:")
+    # Paper A has 5 matching chunks; Paper B has 1 matching chunk
+    store.upsert_paper(
+        PaperMeta(path="/a.pdf", title="Long Paper A", citation_key="a2020"),
+        [(p, f"Transformer self-attention mechanism detail number {p}.") for p in range(1, 6)],
+    )
+    store.upsert_paper(
+        PaperMeta(path="/b.pdf", title="Paper B", citation_key="b2021"),
+        [(1, "Transformer self-attention comparison on benchmarks.")],
+    )
+    retriever = Retriever(store, Settings(search_provider="none", evidence_per_source=4))
+    text = "Transformer self-attention mechanism."
+    evidence = asyncio.run(
+        retriever.retrieve(Claim(id="d", segment_hash="h", start=0, end=len(text), text=text))
+    )
+    keys = [e.citation_key for e in evidence]
+    # Paper B must not be crowded out by Paper A's 5 chunks
+    assert "b2021" in keys
+    assert len(evidence) == 4
+
+
+def test_cited_fts_only_single_hit_still_includes_abstract_fallback():
+    store = SqliteStore(":memory:")
+    store.upsert_paper(
+        PaperMeta(
+            path="/en.pdf",
+            title="English Paper",
+            citation_key="en2020",
+            abstract="Artificial light at night increases migratory bird collisions.",
+        ),
+        [
+            (1, "Introduction to urban ecology."),
+            (9, "References: Smith 2020, Jones 2019."),
+        ],
+    )
+    # Vector search is off; "2020" only hits the References page via FTS
+    retriever = Retriever(store, Settings(search_provider="none"))
+    text = "2020年の研究では夜間の照明が衝突を増やす [@en2020]。"
+    evidence = asyncio.run(
+        retriever.retrieve(
+            Claim(
+                id="f",
+                segment_hash="h",
+                start=0,
+                end=len(text),
+                text=text,
+                citation_keys=["en2020"],
+            )
+        )
+    )
+    assert any("Artificial light at night" in e.snippet for e in evidence)
+
+
+def test_semantic_scholar_uses_tldr_and_skips_empty_snippets():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert "tldr" in str(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "data": [
+                    {"title": "Empty Paper", "year": 2024, "abstract": None, "tldr": None},
+                    {
+                        "title": "TLDR Paper",
+                        "year": 2023,
+                        "abstract": None,
+                        "tldr": {"text": "Concise summary from TLDR."},
+                        "url": "https://example.com/tldr",
+                    },
+                    {
+                        "title": "Abstract Paper",
+                        "year": 2022,
+                        "abstract": "Full abstract text.",
+                        "url": "https://example.com/abs",
+                    },
+                ]
+            },
+        )
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    retriever = Retriever(
+        SqliteStore(":memory:"),
+        Settings(search_provider="semantic_scholar", evidence_per_source=2),
+        http=client,
+    )
+    evidence = asyncio.run(retriever.search_web("attention"))
+    asyncio.run(client.aclose())
+    assert [(e.title, e.snippet) for e in evidence] == [
+        ("TLDR Paper (2023)", "Concise summary from TLDR."),
+        ("Abstract Paper (2022)", "Full abstract text."),
+    ]

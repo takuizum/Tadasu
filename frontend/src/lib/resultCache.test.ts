@@ -53,4 +53,24 @@ describe("ResultCache", () => {
     const [placed] = cache.place([{ hash: "m", text: "abc", from: 10, forced: true }]);
     expect([placed.from, placed.to, placed.manual]).toEqual([10, 13, true]);
   });
+
+  it("keeps errored segments pending after markComplete so transient failures retry", () => {
+    const cache = new ResultCache();
+    const okSeg = { hash: "ok", text: "good", from: 0 };
+    const errSeg = { hash: "err", text: "bad", from: 10 };
+    cache.add(result("ok", 0, 4));
+    cache.add({ ...result("err", 0, 3), error: "429 rate limit" });
+    cache.markComplete(["ok", "err"]);
+    expect(cache.pending([okSeg, errSeg])).toEqual([errSeg]);
+  });
+
+  it("gives duplicate identical segments distinct placement keys", () => {
+    const cache = new ResultCache();
+    cache.add(result("dup", 0, 3));
+    const placed = cache.place([
+      { hash: "dup", text: "abc", from: 0 },
+      { hash: "dup", text: "abc", from: 40 },
+    ]);
+    expect(placed.map((r) => r.key)).toEqual(["dup:0@0", "dup:0@40"]);
+  });
 });
