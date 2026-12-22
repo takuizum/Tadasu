@@ -11,7 +11,7 @@
 
 ## できること
 
-- **文ごとの判定:** 書くのを止めると自動で照合し、確率・判定・理由・根拠を示します。照合中は画面の左下に「検証中… 3 / 8 文」と進み具合が出ます。LLM は Claude / Gemini / Ollama から選べます。LLM を設定しない場合は根拠の検索だけを行い、どの文も「未判定」になります。
+- **文ごとの判定:** 書くのを止めると自動で照合し、確率・判定・理由・根拠を示します。照合中は画面の左下に「検証中… 3 / 8 文」と進み具合が出ます。LLM は Ollama・Claude・OpenAI 互換 API（OpenAI・Gemini・OpenRouter・LM Studio など）から選べます。LLM を設定しない場合は根拠の検索だけを行い、どの文も「未判定」になります。
 - **二重チェック:** 「裏付けあり」になった文を、手元で動く別のモデルでも確かめます。
 - **修正案:** 問題のある文を、根拠に合わせて直した案を作ります（ボタンを押したときだけ）。
 - **引用候補:** 引用のない文に合う文献を、読み込んだ資料から探します。
@@ -126,7 +126,7 @@ Windows と Linux 向けの配布はまだありません。下の「セット�
 
 初めて開くと、設定の案内が出ます。次の順に進めると使えるようになります。途中で閉じても、済ませたところまでは保存されます。「設定」タブの一番上から、もう一度開けます。
 
-1. **判定する AI（LLM）:** Ollama・Gemini・Claude から選び、接続を確かめて保存します。
+1. **判定する AI（LLM）:** Ollama・Claude・OpenAI 互換 API から選び、接続を確かめて保存します。
 2. **検索用のモデル:** ボタンで取得できます（約640MB）。どの LLM を選んでも [Ollama](https://ollama.com) が必要です。
 3. **資料:** Paperpile に APIキーでつなぐか（Google ドライブのフォルダも選べます）、PDF や Webページを追加します。
 
@@ -147,7 +147,7 @@ Ollama がなくても動きますが、日本語の文に合う英語論文の�
 - 保存先は `.env` です（タブの下に場所が出ます。リポジトリで使う場合は直下か `backend/`）。なければ、自分だけが読める権限で作ります。コメントや、画面にない項目は残します。
 - 保存した APIキーは画面に表示しません。「設定済み」かどうかだけが出ます。`.env` の中では暗号化されないので、ファイルを共有しないでください。
 - 環境変数で指定した項目は環境変数が優先されるため、画面からは変えられません。
-- モデルは一覧から選べます。Claude と Gemini は APIキーを入れると、Ollama は起動していれば、使えるモデルを自動で取得します。一覧にないモデルは「モデル名を入力する…」から指定できます。
+- モデルは一覧から選べます。Claude は APIキーを入れると、OpenAI 互換 API は URL（と必要なら APIキー）を入れると、Ollama は起動していれば、使えるモデルを自動で取得します。一覧にないモデルは「モデル名を入力する…」から指定できます。
 - 「接続を試す」を押すと、保存する前に、LLM や Web 検索のキーとモデル名が使えるかを確かめられます。送るのは決まった例文や語句だけで、書いている文章は送りません（有料の API では1回分の料金がかかります）。
 - 「詳細設定」では、同時に照合する文の数、根拠の件数、捨てる根拠のしきい値、Ollama に渡せる長さを変えられます。ふだんは初期値のままで使えます。
 - データの保存場所とアクセス制限（`ALLOWED_HOSTS` / `CORS_ORIGINS`）は画面から変えられません。`.env` を直接編集し、再起動してください（`.env.example` を参照）。
@@ -291,10 +291,11 @@ STRICT_LLM_PROVIDER=anthropic
 STRICT_LLM_MODEL=claude-opus-5-5
 ANTHROPIC_API_KEY=sk-ant-...
 
-# Gemini を使う場合
-STRICT_LLM_PROVIDER=gemini
-STRICT_LLM_MODEL=gemini-4-hydrogen
-GEMINI_API_KEY=...
+# OpenAI 互換 API を使う場合（/chat/completions の手前までの URL）
+STRICT_LLM_PROVIDER=openai
+STRICT_LLM_MODEL=gpt-...            # サービスでのモデル名
+OPENAI_BASE_URL=https://api.openai.com/v1
+OPENAI_API_KEY=sk-...               # 要らないサーバーなら空のまま
 
 # ローカルの Ollama を使う場合
 STRICT_LLM_PROVIDER=ollama
@@ -309,12 +310,30 @@ STRICT_LLM_MODEL=claude-opus-5-5
 
 Claude は構造化出力に対応したモデル（Opus 5.5、Sonnet 5.5、Haiku 5.5 など）を使ってください。
 
-Gemini のキーは [Google AI Studio](https://aistudio.google.com/apikey) で作れます。
+**OpenAI 互換 API** は、OpenAI の Chat Completions と同じ形式で呼べるサービスです。
 
-- **無料枠では、送った内容が Google の製品の改善に使われ、人が読むこともあります**（[利用規約](https://ai.google.dev/gemini-api/terms)、2026年12月時点）。規約でも、機密情報を無料枠に送らないよう求めています。未発表の原稿や公開できない論文には、支払いを設定した有料枠のキーを使ってください。
-- `gemini-4-hydrogen` は無料枠でも使えます。`gemini-4-carbon` と `gemini-4-neon` は有料枠だけです。
-- 1分あたりの上限に当たったときは、少し待って自動で試し直します。
-- 判定の精度はまだ測っていません。使う前に `backend/eval` で確かめてください（`--llm gemini:gemini-4-hydrogen`）。
+| サービス | URL |
+|---|---|
+| OpenAI | `https://api.openai.com/v1` |
+| Gemini | `https://generativelanguage.googleapis.com/v1beta/openai` |
+| OpenRouter | `https://openrouter.ai/api/v1` |
+| LM Studio（このパソコンで動かす） | `http://localhost:1234/v1` |
+
+- 回答の形を JSON Schema で指定する機能（`response_format` の `json_schema`）が必要です。対応していないモデルは、「接続を試す」でそう伝えます。
+- 温度や出力の上限は送りません（推論するモデルは受け付けず、サービスごとに名前も違うため）。
+- OpenAI の API には `store: false` を付け、送った内容を残さないよう求めます。ほかのサービスの扱いは、それぞれの規約を確かめてください。無料枠では、送った内容を学習や製品の改善に使うサービスがあります（Gemini の無料枠など）。
+- Ollama にもこの形式の窓口（`/v1`）がありますが、渡せる長さを指定できず、長い根拠が切れます。Ollama は「Ollama」を選んでください。
+- 以前の版で Gemini（`STRICT_LLM_PROVIDER=gemini`）を設定していれば、そのまま使えます。新しく選ぶときは、OpenAI 互換 API で上の Gemini の URL を使ってください。
+
+**1文あたりのトークン数の目安**（`backend/eval/tokens.py` で qwen3:4b-instruct を使って測った値。数え方はモデルで違うので前後します）:
+
+| 工程 | いつ呼ぶか | 入力 | 出力 |
+|---|---|---|---|
+| 照合 | 文を書いたり直したりしたとき（直した文と次の文だけ） | 根拠5件で約 2,400（英語の根拠）〜3,800（日本語の根拠）、上限の12件で最大約 7,900 | 約 90 |
+| 修正案 | 「修正案を作る」を押したとき | 約 700 | 約 40 |
+| 引用候補 | 「引用候補を探す」を押したときか、「自動で探す」のとき | 1文で約3回、合わせて約 3,000〜（根拠の量による） | 約 220 |
+
+料金のほとんどは入力で決まります。Claude では指示文をキャッシュするので、2回目以降はその分が安くなります。詳しくは `backend/eval/README.md` を見てください。
 
 LLM は与えられた根拠だけで判定するよう指示しています。根拠が1件も見つからない主張には LLM を呼ばず「資料なし」にします。
 
@@ -463,11 +482,12 @@ Tadasu にはログインがないため、同じ Mac 上の自分のブラウ�
 | `SEARCH_PROVIDER=tavily` | 検証する文（引用キーを除く） | Tavily |
 | `SEARCH_PROVIDER=semantic_scholar` | 検証する文（先頭300字、URL のクエリとして） | Semantic Scholar |
 | `STRICT_LLM_PROVIDER=anthropic` と `STRICT_LLM_MODEL` | 検証する文・直前の1文・見つかった根拠（論文の本文の一部を含む）。「修正案を作る」を押すと、その文・判定の理由・根拠。引用候補を探すと、その文・直前の1文・候補の文献の一部 | Anthropic |
-| `STRICT_LLM_PROVIDER=gemini` と `STRICT_LLM_MODEL` | 同上（無料枠では製品の改善にも使われる） | Google |
+| `STRICT_LLM_PROVIDER=openai` と `STRICT_LLM_MODEL` | 同上 | `OPENAI_BASE_URL` のサービス（このパソコンのサーバーなら外に出ない） |
+| `STRICT_LLM_PROVIDER=gemini` と `STRICT_LLM_MODEL`（以前の版の設定） | 同上（無料枠では製品の改善にも使われる） | Google |
 | `OLLAMA_BASE_URL` を別マシンにした場合 | 上と同じ内容（暗号化なしの HTTP） | そのマシン |
 | `PAPERPILE_API_KEY` | 文献の一覧と、選んだ文献の PDF の取得（原稿の内容は送らない） | Paperpile |
 | `PAPERPILE_BIB_URL` | BibTeX の取得（原稿や論文の内容は送らない） | Paperpile など指定した URL |
-| `LIGHT_LLM_PROVIDER` が `anthropic` か `gemini` で、`LIGHT_LLM_MODEL` を設定 | `STRICT_LLM_PROVIDER` の場合と同じ | Anthropic か Google |
+| `LIGHT_LLM_PROVIDER` が `ollama` 以外で、`LIGHT_LLM_MODEL` を設定 | `STRICT_LLM_PROVIDER` の場合と同じ | それぞれのサービス |
 | 二重チェックやリランカーを使う | モデルの取得（初回だけ。文章や論文は送らない） | Hugging Face |
 | 「資料」タブで URL を追加 | そのページへのアクセス | 指定したサイト |
 

@@ -9,6 +9,7 @@ import pytest
 from anthropic import AsyncAnthropic
 from pydantic import BaseModel
 
+from app.config import Settings
 from app.services import llm as llm_module
 from app.services.llm import (
     AnthropicLLM,
@@ -187,3 +188,61 @@ def test_gemini_blocked_or_unfinished_answers_are_errors():
         llm, _ = gemini_llm(response)
         with pytest.raises(expected):
             asyncio.run(llm.generate("sys", "q", Out))
+
+
+def openai_llm(body: dict, base_url: str = "http://localhost:1234/v1", key: str | None = None):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=body)
+
+    settings = Settings(_env_file=None, openai_base_url=base_url, openai_api_key=key)
+    llm = llm_module.make_llm("openai", "m", settings)
+    llm.client = httpx.AsyncClient(
+        base_url=llm.client.base_url, transport=httpx.MockTransport(handler)
+    )
+    return llm, seen
+
+
+def openai_answer(content='{"answer": "ok"}', finish="stop", **message) -> dict:
+    return {"choices": [{"message": {"content": content, **message}, "finish_reason": finish}]}
+
+
+def test_openai_compatible_request_and_answer():
+    llm, seen = openai_llm(openai_answer(), key="sk-x")
+    assert asyncio.run(llm.generate("sys", "q", Out)) == Out(answer="ok")
+    request = seen[0]
+    assert str(request.url) == "http://localhost:1234/v1/chat/completions"
+    assert request.headers["authorization"] == "Bearer sk-x"
+    body = json.loads(request.content)
+    schema = body["response_format"]["json_schema"]
+    assert schema["strict"] is True and schema["schema"]["additionalProperties"] is False
+    assert body["messages"][0] == {"role": "system", "content": "sys"}
+    # No options some services reject; `store` only where it is known
+    assert not {"temperature", "max_tokens", "max_completion_tokens", "store"} & set(body)
+
+
+def test_openai_compatible_sends_no_key_when_none_and_store_only_to_openai():
+    llm, seen = openai_llm(openai_answer())
+    asyncio.run(llm.generate("sys", "q", Out))
+    assert "authorization" not in seen[0].headers
+    llm, seen = openai_llm(openai_answer(), base_url="https://api.openai.com/v1/", key="k")
+    asyncio.run(llm.generate("sys", "q", Out))
+    assert str(seen[0].url) == "https://api.openai.com/v1/chat/completions"
+    assert json.loads(seen[0].content)["store"] is False
+
+
+@pytest.mark.parametrize(
+    ("body", "error"),
+    [
+        (openai_answer(finish="length", content='{"answer": "o'), LLMError),
+        (openai_answer(content=None, refusal="no"), RefusalError),
+        (openai_answer(finish="content_filter"), RefusalError),
+        ({"choices": []}, LLMError),
+    ],
+)
+def test_openai_compatible_unfinished_or_refused_answers(body, error):
+    llm, _ = openai_llm(body)
+    with pytest.raises(error):
+        asyncio.run(llm.generate("sys", "q", Out))

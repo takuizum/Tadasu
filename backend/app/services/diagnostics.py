@@ -75,6 +75,12 @@ async def collect_diagnostics(
     for provider, label, key in (
         ("anthropic", "Anthropic", settings.anthropic_api_key),
         ("gemini", "Gemini", settings.gemini_api_key),
+        # Only OpenAI's own API is sure to need one; local servers do not
+        (
+            "openai",
+            "OpenAI 互換 API",
+            settings.openai_api_key or "api.openai.com" not in settings.openai_base_url,
+        ),
     ):
         if provider in used and not key:
             issues.append(

@@ -11,7 +11,7 @@ import type {
 } from "../types/factcheck";
 import { ModelPicker, type PickerOption } from "./ModelPicker";
 import { PaperpileKeyHint } from "./PaperpileApi";
-import { ProviderNote } from "./ProviderNote";
+import { OpenAIUrlHint, ProviderNote, TokenNote } from "./ProviderNote";
 
 interface Props {
   /** Called after settings were saved and applied, so the document can be re-checked. */
@@ -24,15 +24,23 @@ type Provider = EditableSettings["strict_llm_provider"];
 const MODEL_EXAMPLE: Record<Provider, string> = {
   anthropic: "例: claude-opus-5-5",
   gemini: "例: gemini-4-hydrogen",
+  openai: "サービスでのモデル名",
   ollama: "例: qwen3:4b-instruct",
 };
 
-/** The setting that decides which models a service can list */
-const ACCESS_FIELD = {
+/** The settings that decide which models a service can list */
+const ACCESS_FIELDS = {
+  anthropic: ["anthropic_api_key"],
+  gemini: ["gemini_api_key"],
+  openai: ["openai_base_url", "openai_api_key"],
+  ollama: ["ollama_base_url"],
+} as const satisfies Record<Provider, readonly (keyof SettingsUpdate)[]>;
+
+/** Services whose list cannot be had without a key */
+const KEY_FIELD = {
   anthropic: "anthropic_api_key",
   gemini: "gemini_api_key",
-  ollama: "ollama_base_url",
-} as const satisfies Record<Provider, keyof SettingsUpdate>;
+} as const satisfies Partial<Record<Provider, keyof SecretsSet>>;
 
 /** The two measured in backend/eval/README.md */
 const RERANKERS: PickerOption[] = [
@@ -46,6 +54,7 @@ const INPUT =
 const SECRET_LABEL: Record<keyof SecretsSet, string> = {
   anthropic_api_key: "Anthropic APIキー",
   gemini_api_key: "Gemini APIキー",
+  openai_api_key: "OpenAI 互換 API の APIキー",
   tavily_api_key: "Tavily APIキー",
   semantic_scholar_api_key: "Semantic Scholar APIキー（任意）",
   paperpile_bib_url: "自動更新 BibTeX の URL（BibTeX ファイルが空のときに使う）",
@@ -59,6 +68,8 @@ const TEST_FIELDS: Record<ConnectionTarget, (keyof SettingsUpdate)[]> = {
     "strict_llm_model",
     "anthropic_api_key",
     "gemini_api_key",
+    "openai_base_url",
+    "openai_api_key",
     "ollama_base_url",
     "ollama_num_ctx",
     "llm_timeout_seconds",
@@ -68,6 +79,8 @@ const TEST_FIELDS: Record<ConnectionTarget, (keyof SettingsUpdate)[]> = {
     "light_llm_model",
     "anthropic_api_key",
     "gemini_api_key",
+    "openai_base_url",
+    "openai_api_key",
     "ollama_base_url",
     "ollama_num_ctx",
     "llm_timeout_seconds",
@@ -150,8 +163,9 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
     const current = (listRequest.current[provider] ?? 0) + 1;
     listRequest.current[provider] = current;
     setLists((prev) => ({ ...prev, [provider]: "loading" }));
-    const field = ACCESS_FIELD[provider];
-    const changes = field in unsaved ? { [field]: unsaved[field] } : {};
+    const changes = Object.fromEntries(
+      ACCESS_FIELDS[provider].filter((f) => f in unsaved).map((f) => [f, unsaved[f]]),
+    ) as SettingsUpdate;
     const list = await listModels(provider, changes).catch(
       (e: Error): ModelList => ({ ok: false, models: [], message: e.message }),
     );
@@ -162,10 +176,13 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
 
   /** Ask every service that is set up */
   const loadAllModels = useCallback(
-    (secrets: SecretsSet) => {
+    ({ secrets_set: secrets, values, defaults }: SettingsInfo) => {
       void loadModels("ollama");
       if (secrets.anthropic_api_key) void loadModels("anthropic");
       if (secrets.gemini_api_key) void loadModels("gemini");
+      if (secrets.openai_api_key || values.openai_base_url !== defaults.openai_base_url) {
+        void loadModels("openai");
+      }
     },
     [loadModels],
   );
@@ -174,7 +191,7 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
     getSettings()
       .then((loaded) => {
         setInfo(loaded);
-        loadAllModels(loaded.secrets_set);
+        loadAllModels(loaded);
       })
       .catch((e: Error) => setMessage({ ok: false, text: e.message }));
   }, [loadAllModels]);
@@ -215,7 +232,7 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
       setEdits({});
       setMessage({ ok: true, text: "保存しました。新しい設定で検証し直します。" });
       onSaved();
-      loadAllModels(saved.secrets_set);
+      loadAllModels(saved);
     } catch (err) {
       setMessage({ ok: false, text: (err as Error).message });
     } finally {
@@ -369,7 +386,8 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
     const model = name === "strict_llm_provider" ? "strict_llm_model" : "light_llm_model";
     if (value === info.values[name]) unset(model);
     else set(model, "");
-    if (!lists[value] && (value === "ollama" || info.secrets_set[ACCESS_FIELD[value]])) {
+    const keyField = value === "anthropic" || value === "gemini" ? KEY_FIELD[value] : null;
+    if (!lists[value] && (!keyField || info.secrets_set[keyField])) {
       void loadModels(value, edits);
     }
   };
@@ -405,7 +423,8 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
     const p = form[name === "strict_llm_model" ? "strict_llm_provider" : "light_llm_provider"];
     const list = lists[p];
     const options = modelsOf(p).filter((m) => !m.embedding);
-    const needsKey = p !== "ollama" && !info.secrets_set[ACCESS_FIELD[p]] && !edits[ACCESS_FIELD[p]];
+    const keyField = p === "anthropic" || p === "gemini" ? KEY_FIELD[p] : null;
+    const needsKey = !!keyField && !info.secrets_set[keyField] && !edits[keyField];
     return (
       <div className="space-y-0.5">
         {modelField(name, label, options, { emptyLabel: empty, placeholder: MODEL_EXAMPLE[p] })}
@@ -443,9 +462,10 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
         disabled={locked(name)}
         className={INPUT}
       >
-        <option value="anthropic">Claude（Anthropic API・有料）</option>
-        <option value="gemini">Gemini（Google API・無料枠あり）</option>
-        <option value="ollama">Ollama（この Mac / PC で実行）</option>
+        <option value="ollama">Ollama</option>
+        <option value="anthropic">Claude</option>
+        <option value="openai">OpenAI 互換 API</option>
+        {form[name] === "gemini" && <option value="gemini">Gemini（以前の設定）</option>}
       </select>,
     );
 
@@ -472,10 +492,24 @@ export function SettingsPanel({ onSaved, onOpenGuide }: Props) {
         {provider("strict_llm_provider")}
         {(chosen("anthropic") || info.secrets_set.anthropic_api_key) && secret("anthropic_api_key", undefined, () => void loadModels("anthropic", edits))}
         {(chosen("gemini") || info.secrets_set.gemini_api_key) && secret("gemini_api_key", undefined, () => void loadModels("gemini", edits))}
+        {chosen("openai") &&
+          text("openai_base_url", "OpenAI 互換 API の URL", {
+            placeholder: info.defaults.openai_base_url,
+            hint: <OpenAIUrlHint />,
+            onBlur: () => void loadModels("openai", edits),
+          })}
+        {(chosen("openai") || info.secrets_set.openai_api_key) &&
+          secret(
+            "openai_api_key",
+            "このパソコンで動かすサーバー（LM Studio など）なら、空のままで構いません。",
+            () => void loadModels("openai", edits),
+          )}
         {llmModel("strict_llm_model", "モデル", "選んでください（選ばないと照合しません）")}
         {uses("anthropic") && <ProviderNote provider="anthropic" />}
         {chosen("gemini") && <ProviderNote provider="gemini" />}
+        {uses("openai") && <ProviderNote provider="openai" />}
         {uses("ollama") && <ProviderNote provider="ollama" />}
+        {(uses("anthropic") || uses("openai") || uses("gemini")) && <TokenNote />}
         {number(
           "llm_timeout_seconds",
           "1回の照合を待つ上限（秒）",

@@ -61,4 +61,5 @@ select = ["E", "F", "I", "UP", "B"]
 "app/services/diagnostics.py" = ["E501"]
 "app/routes_sources.py" = ["E501"]
 "eval/run.py" = ["E501"]  # Japanese table headers
+"eval/tokens.py" = ["E501"]
 "app/mac_app.py" = ["E501"]  # AppleScript source

@@ -10,7 +10,14 @@ import httpx
 
 from app.config import Settings
 from app.schemas import Claim, ConnectionTestResult, Evidence
-from app.services.llm import AnthropicLLM, GeminiLLM, OllamaLLM, describe_llm_error, make_llm
+from app.services.llm import (
+    AnthropicLLM,
+    GeminiLLM,
+    OllamaLLM,
+    OpenAICompatibleLLM,
+    describe_llm_error,
+    make_llm,
+)
 from app.services.paperpile_api import PaperpileClient, PaperpileError
 from app.services.retriever import Retriever
 from app.services.verifier import SYSTEM_PROMPT, VerdictOutput, build_prompt
@@ -47,7 +54,7 @@ async def check_llm(stage: Literal["strict", "light"], settings: Settings) -> Co
     finally:
         if isinstance(llm, AnthropicLLM):
             await llm.client.close()
-        elif isinstance(llm, (GeminiLLM, OllamaLLM)):
+        elif isinstance(llm, (GeminiLLM, OllamaLLM, OpenAICompatibleLLM)):
             await llm.client.aclose()
     took = f"{time.monotonic() - started:.1f} 秒"
     if verdict.status != "contradicted":

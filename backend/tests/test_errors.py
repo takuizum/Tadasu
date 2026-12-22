@@ -271,3 +271,36 @@ def test_diagnostics_second_opinion_not_running(flag, code):
             return await collect_diagnostics(s, SqliteStore(":memory:"), http, **{flag: True})
 
     assert codes(asyncio.run(go()))[code] == "warning"
+
+
+def openai_error(handler) -> Exception:
+    llm = make_llm("openai", "m", Settings(_env_file=None, openai_base_url="http://x/v1"))
+    llm.client = httpx.AsyncClient(base_url="http://x/v1/", transport=httpx.MockTransport(handler))
+    return failure(llm)
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "expected"),
+    [
+        (401, {"error": {"message": "Incorrect API key"}}, "APIキーが無効"),
+        (404, {"error": "model not found"}, "/chat/completions の手前"),
+        (429, {}, "利用上限"),
+        (
+            400,
+            {"error": {"message": "response_format json_schema is not supported"}},
+            "JSON Schema",
+        ),
+        (400, {"error": {"message": "something else"}}, "something else"),
+        (503, {}, "混み合って"),
+    ],
+)
+def test_openai_compatible_status_messages(status, body, expected):
+    exc = openai_error(lambda _: httpx.Response(status, json=body))
+    assert expected in describe_llm_error(exc, "openai", "m")
+
+
+def test_openai_compatible_unreachable_names_the_url_setting():
+    def refuse(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    assert "URL を確認" in describe_llm_error(openai_error(refuse), "openai", "m")

@@ -127,6 +127,7 @@ def test_secrets_are_never_returned(client, env):
     secrets = {
         "anthropic_api_key": "sk-ant-SECRET1",
         "gemini_api_key": "AIza-SECRET4",
+        "openai_api_key": "sk-SECRET6",
         "tavily_api_key": "tvly-SECRET2",
         "paperpile_bib_url": "https://paperpile.com/eb/SECRET3/x.bib",
         "paperpile_api_key": "pp-SECRET5",
@@ -138,6 +139,7 @@ def test_secrets_are_never_returned(client, env):
     assert r.json()["secrets_set"] == {
         "anthropic_api_key": True,
         "gemini_api_key": True,
+        "openai_api_key": True,
         "tavily_api_key": True,
         "semantic_scholar_api_key": False,
         "paperpile_bib_url": True,

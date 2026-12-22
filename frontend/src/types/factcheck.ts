@@ -262,7 +262,8 @@ export interface PullStatus {
 
 // ---- settings tab (backend: schemas.SettingsInfo / SettingsUpdate) ----------------------
 
-export type LLMProvider = "anthropic" | "gemini" | "ollama";
+/** "gemini" (native API) only for settings made before; the app offers the other three */
+export type LLMProvider = "anthropic" | "openai" | "ollama" | "gemini";
 export type SearchProvider = "none" | "tavily" | "semantic_scholar";
 
 export interface EditableSettings {
@@ -271,6 +272,7 @@ export interface EditableSettings {
   light_llm_provider: LLMProvider;
   light_llm_model: string | null;
   ollama_base_url: string;
+  openai_base_url: string;
   llm_timeout_seconds: number;
   paperpile_dir: string | null;
   paperpile_bib: string | null;
@@ -291,6 +293,7 @@ export interface EditableSettings {
 export interface SecretsSet {
   anthropic_api_key: boolean;
   gemini_api_key: boolean;
+  openai_api_key: boolean;
   tavily_api_key: boolean;
   semantic_scholar_api_key: boolean;
   paperpile_bib_url: boolean;
