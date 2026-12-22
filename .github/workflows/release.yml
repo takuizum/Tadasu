@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: macos-14  # Apple silicon, the only platform install.sh accepts
+    runs-on: macos-latest  # Apple silicon, the only platform install.sh accepts
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
