@@ -13,6 +13,10 @@ permissions:
 jobs:
   release:
     runs-on: macos-latest  # Apple silicon, the only platform install.sh accepts
+    env:
+      # The runner's own Python cannot load SQLite extensions (sqlite-vec), as install.sh's
+      # --managed-python avoids for users
+      UV_PYTHON_PREFERENCE: only-managed
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
