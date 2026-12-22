@@ -34,7 +34,7 @@ npm run build
 
 利用者向けの起動はリポジトリ直下の `./tadasu`（= `backend/` で `uv run tadasu`、`app/cli.py`）。画面のソースが `frontend/dist` より新しければビルドし、FastAPI が `frontend/dist` を `/` に配信するので1プロセス・1ポートで動く（`main.FRONTEND_DIST`、API より後にマウント）。起動済みの本体のプログラムが今と違えば（`/api/health` の `code`）、CLI は開かずに終了を促す。
 
-配布用は `./scripts/build_release.sh`（`release/` に wheel・`constraints.txt`・`install.sh` を作る。公開はしない）。保存先は `app/paths.py` の `home_dir()` が決める: リポジトリから動かすと `backend/`、インストール版は `~/Library/Application Support/Tadasu`、`TADASU_HOME` があればそこ（このときリポジトリ直下の `.env` は読み書きしない）。CLI がそこへ `chdir` するので、`.env` と `data/` は相対パスのまま書く。リポジトリ内のファイル（`frontend/`、`eval/` など）に実行時に頼ると、インストール版で壊れる（あるかどうかは `IS_CHECKOUT`）。`tadasu --import-from` は `app/importer.py`。
+配布用は `./scripts/build_release.sh`（`release/` に wheel・`constraints.txt`・`install.sh` を作る。公開はしない）、確認は `./scripts/smoke_test.sh`。公開は `v*` タグの push で `.github/workflows/release.yml` が行う。`install.sh` は最後に `tadasu --install-app`（`app/mac_app.py`）で `~/Applications/Tadasu.app` を作る。これは手元で osacompile する AppleScript のアプレットなので公証は要らない。アプレットが終わるとサーバーも止まる（見張りのシェルが止めるので、Apple Event も自動化の許可も要らない）。保存先は `app/paths.py` の `home_dir()` が決める: リポジトリから動かすと `backend/`、インストール版は `~/Library/Application Support/Tadasu`、`TADASU_HOME` があればそこ（このときリポジトリ直下の `.env` は読み書きしない）。CLI がそこへ `chdir` するので、`.env` と `data/` は相対パスのまま書く。リポジトリ内のファイル（`frontend/`、`eval/` など）に実行時に頼ると、インストール版で壊れる（あるかどうかは `IS_CHECKOUT`）。`tadasu --import-from` は `app/importer.py`。
 
 `.claude/launch.json` に `backend` / `frontend` の起動設定がある。設定は `.env.example` を参照（`backend/.env` かリポジトリ直下 `.env` を読む）。
 

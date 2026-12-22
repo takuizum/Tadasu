@@ -28,11 +28,66 @@
 - `backend/` — FastAPI。主張抽出 → 根拠検索（SQLite FTS5 + sqlite-vec / Web検索）→ 照合（LLM ＋ 二重チェック）を行い、結果を SSE で配信
 - `frontend/` — React + Vite + CodeMirror 6。左ペインがエディタ、右ペインが検証結果カード
 
-## インストール版（準備中）
+### 照合の流れ
 
-git や Node.js なしで使える、Apple シリコンの Mac（macOS 14 以降）向けの配布を準備しています。まだ公開していないので、今は次の「セットアップと起動」の方法で使ってください。
+文は上から順に進み、途中で結論が出ればそこで終わります。角の丸い枠が、画面に出る結果です。
 
-- 起動は `tadasu`、終了は Ctrl+C です。
+```mermaid
+flowchart TD
+    A["変わった段落だけを送る"] --> B["文に分ける<br/>（LLM は使わない）"]
+    B --> C{"照合する文か"}
+    C -- "表・数式・疑問文・OK済みなど" --> C1(["照合しない"])
+    C -- "はい" --> D{"引用した文献に<br/>本文があるか"}
+    D -- "1件もない" --> D1(["引用先が未読み込み"])
+    D -- "ある、または引用なし" --> E["根拠を探す（次の図）"]
+    E -- "0件" --> E1(["資料なし"])
+    E -- "見つかった" --> F["LLM が判定する<br/>（2つあれば軽量モデル）"]
+    F -- "LLM が未設定・失敗" --> F1(["未判定"])
+    F -- "裏付けあり" --> G{"二重チェック（NLI）で<br/>食い違うか"}
+    F -- "一部裏付け・矛盾、または<br/>引用先では判断できない" --> H{"上位モデルもあるか"}
+    F -- "引用がなく、判断できない" --> Z
+    G -- "いいえ" --> Z(["判定と確率を表示"])
+    G -- "はい" --> H
+    H -- "はい" --> I["上位モデルが判定し直す"]
+    I --> Z
+    H -- "いいえ" --> J["判定はそのまま<br/>食い違いと、引用先で判断できない文には「要確認」を付ける"]
+    J --> Z
+```
+
+根拠の検索では、引用のある文は引用した文献だけを、引用のない文はすべての資料と Web を探します。
+
+```mermaid
+flowchart TD
+    Q{"文に引用があるか"}
+    Q -- "ある" --> P["対象: 引用した文献だけ"]
+    Q -- "ない" --> L["対象: すべての資料"]
+    Q -- "ない" --> W["Web 検索（既定はオフ）"]
+    P --> S
+    L --> S
+    subgraph S["資料の検索"]
+        S1["全文検索<br/>文の文字列"] --> R["順位を統合（RRF）<br/>上位5件<br/>引用あり: 文献ごとに選ぶ<br/>引用なし: 1つの文献に偏らせない"]
+        S2["ベクトル検索<br/>その文だけ"] --> R
+        S3["ベクトル検索<br/>直前の文＋その文"] --> R
+    end
+    S --> K["足りないときの補い<br/>引用あり: ヒットしない文献は Abstract か冒頭を使う<br/>引用なし: Web も含めて0件なら、類似度の基準を下げて探す"]
+    W --> K
+    K --> X["関連の低い根拠を除く<br/>（リランカー、任意）<br/>引用した文献ごとの最上位と、<br/>意味がとても近い根拠の<br/>少なくとも1件は残す"]
+    X --> Y["最大12件を LLM に渡す"]
+```
+
+## インストール（Mac）
+
+Apple シリコンの Mac（macOS 14 以降）なら、ターミナルに次の1行を貼るだけで入ります。git や Node.js は要りません。管理者の権限も要りません。
+
+```bash
+curl -LsSf https://github.com/takuizum/Tadasu/releases/latest/download/install.sh | sh
+```
+
+- 入れ終わると、「アプリケーション」フォルダ（`~/Applications`）に Tadasu ができます。Launchpad か Spotlight で「Tadasu」を開くと、ブラウザに画面が出ます。
+- 開いている間は Dock に Tadasu が出ます。アイコンを押すと画面をもう一度開きます。Dock のアイコンを右クリックして「終了」を選ぶと止まります。
+- 初回は Python と依存ライブラリをダウンロードするので、数分かかることがあります。Python の管理には [uv](https://docs.astral.sh/uv/) を使い、なければ一緒に入れます。
+- 起動できないときはダイアログで理由を伝えます。記録は `~/Library/Logs/Tadasu/tadasu.log` にあります。ほかのアプリ（`zenn preview` など）がポート 8000 を使っていると起動できないので、そのアプリを終了してください。
+- ターミナルからは `tadasu` で起動し、Ctrl+C で終了します。
 - 設定（`.env`）と論文などのデータは `~/Library/Application Support/Tadasu` に置きます。入れ直しや更新をしても消えません。場所は環境変数 `TADASU_HOME` で変えられます。
 - これまでリポジトリで使っていた設定とデータは、最初に起動する前に次のコマンドでコピーできます。元のフォルダは変わりません。インストール版にすでに設定かデータがあるときは、上書きせずに止まります。
 
@@ -40,13 +95,17 @@ git や Node.js なしで使える、Apple シリコンの Mac（macOS 14 以降
 tadasu --import-from /path/to/Tadasu
 ```
 
-- 更新は、インストールのコマンドをもう一度実行します。削除は次のコマンドです（設定とデータは残ります）。
+- 更新は、同じ1行をもう一度実行します（Tadasu が開いていれば、先に終了させます）。
+- 削除は次のコマンドです。設定とデータは残ります。
 
 ```bash
 uv tool uninstall tadasu
+rm -rf ~/Applications/Tadasu.app
 ```
 
-## 必要なもの
+Windows と Linux 向けの配布はまだありません。下の「セットアップと起動」の方法で使ってください（Mac 以外では試していません）。
+
+## 必要なもの（リポジトリから使うとき）
 
 - [uv](https://docs.astral.sh/uv/)（Python 3.11+ は uv が自動取得）
 - Node.js 20+
@@ -111,13 +170,20 @@ cd frontend && npm run dev
 
 ブラウザに自動保存した文章は、開いたアドレスごとに別々に保存されます。`./tadasu`（:8000）と開発用（:5173）では、同じ文章は出てきません。
 
-### 配布物を作る
+### 配布物を作る・公開する
 
 ```bash
-./scripts/build_release.sh
+./scripts/build_release.sh   # release/ に wheel・依存のバージョン一覧・install.sh を作る（公開はしない）
+./scripts/smoke_test.sh      # release/ を使い捨ての場所に入れ、起動して画面と API を確かめる
 ```
 
-`release/` に、画面を同梱した wheel、動作を確かめた依存のバージョン一覧、`install.sh` ができます（公開はしません）。手元で試すときは、`release/` を HTTP で配り、その URL を `TADASU_RELEASE_URL` に入れて `install.sh` を実行します。
+公開は、`backend/pyproject.toml` の `version` を上げてから、同じ番号のタグを push します。GitHub Actions（`.github/workflows/release.yml`）がテスト・ビルド・上の確認を行い、GitHub Release を作ります。README の1行は、いちばん新しい Release の `install.sh` を使います。
+
+```bash
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+起動用アプリのアイコン（`backend/app/assets/Tadasu.icns`）は、`design/icons/b-tadasu-kanji-macos.svg` を変えたら `./scripts/make_icon.sh` で作り直します。
 
 ## 文書の保存と読み込み
 
