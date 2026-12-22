@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import os
 import shutil
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -79,6 +80,15 @@ def _running_code(url: str) -> str | None:
         return None
 
 
+def _port_is_free(port: int) -> bool:
+    with socket.socket() as s:
+        try:
+            s.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
 def _open_when_ready(url: str, timeout: float = 60) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -100,6 +110,18 @@ def _import(source: Path, home: Path) -> None:
         print(f"  - {line}")
 
 
+def _install_app() -> None:
+    from app.mac_app import AppInstallError, build_app
+
+    # The path it was started by (~/.local/bin/tadasu for uv tool), which upgrades keep
+    tadasu = Path(sys.argv[0]).absolute()
+    try:
+        app = build_app(Path.home() / "Applications", tadasu)
+    except (AppInstallError, OSError) as e:
+        sys.exit(f"起動用のアプリを作れませんでした。{e}")
+    print(f"起動用のアプリを作りました: {app}")
+
+
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="tadasu", description="Tadasu を起動します")
     parser.add_argument("--port", type=int, default=8000)
@@ -110,10 +132,19 @@ def main(argv: list[str] | None = None) -> None:
         metavar="フォルダ",
         help="以前のフォルダ（リポジトリ）の設定とデータをコピーして終わる",
     )
+    if sys.platform == "darwin" and not IS_CHECKOUT:
+        parser.add_argument(
+            "--install-app",
+            action="store_true",
+            help="起動用の Tadasu.app を ~/Applications に作って終わる",
+        )
     if IS_CHECKOUT:
         parser.add_argument("--rebuild", action="store_true", help="画面を必ずビルドし直す")
     args = parser.parse_args(argv)
 
+    if getattr(args, "install_app", False):
+        _install_app()
+        return
     home = home_dir()
     if args.import_from:
         _import(args.import_from, home)
@@ -127,12 +158,20 @@ def main(argv: list[str] | None = None) -> None:
         if running != code_version():
             sys.exit(
                 f"更新前の Tadasu が動いたままです: {url}\n"
-                "起動したターミナルで Ctrl+C を押して終了してから、もう一度実行してください。"
+                "Dock の Tadasu を終了するか、起動したターミナルで Ctrl+C を押してから、"
+                "もう一度起動してください。"
             )
         print(f"Tadasu はすでに起動しています: {url}")
         if not args.no_browser:
             webbrowser.open(url)
         return
+
+    if not _port_is_free(args.port):
+        sys.exit(
+            f"ポート {args.port} はほかのアプリが使っています。"
+            "そのアプリを終了してから、もう一度起動してください"
+            "（ターミナルからなら --port で別のポートも使えます）。"
+        )
 
     if IS_CHECKOUT:
         try:

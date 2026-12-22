@@ -63,3 +63,17 @@ def test_server_left_from_before_an_update_is_reported(monkeypatch, tmp_path, co
             cli.main(["--no-browser"])
     else:
         cli.main(["--no-browser"])
+
+
+def test_port_taken_by_another_app_is_reported(monkeypatch, tmp_path):
+    """uvicorn would only log an English bind error; the Mac app shows this message instead."""
+    import socket
+
+    monkeypatch.setenv("TADASU_HOME", str(tmp_path))
+    monkeypatch.setattr(cli, "_running_code", lambda url: None)  # not a Tadasu
+    with socket.socket() as other:
+        other.bind(("127.0.0.1", 0))
+        other.listen()
+        port = other.getsockname()[1]
+        with pytest.raises(SystemExit, match=f"ポート {port} はほかのアプリ"):
+            cli.main(["--no-browser", "--port", str(port)])

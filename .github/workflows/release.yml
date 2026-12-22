@@ -1,0 +1,46 @@
+# Push a tag like v0.2.0 (the version in backend/pyproject.toml) to publish a release:
+# tests, the release build, an install-and-start check, then a GitHub Release with the files
+# install.sh downloads. The latest release's install.sh is what README tells users to run.
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-14  # Apple silicon, the only platform install.sh accepts
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Tag matches the version
+        run: |
+          test "${GITHUB_REF_NAME}" = "v$(uv version --short --directory backend)" || {
+            echo "タグ ${GITHUB_REF_NAME} が backend/pyproject.toml の version と違います。" >&2
+            exit 1
+          }
+
+      - name: Backend tests
+        working-directory: backend
+        run: uv sync --frozen && uv run pytest -q
+
+      - name: Frontend tests
+        working-directory: frontend
+        run: npm ci && npm run typecheck && npm test
+
+      - run: ./scripts/build_release.sh
+      - run: ./scripts/smoke_test.sh
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" release/* --title "Tadasu ${GITHUB_REF_NAME#v}" --generate-notes

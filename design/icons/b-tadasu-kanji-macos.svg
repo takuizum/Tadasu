@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="8" stdDeviation="10" flood-color="#0f172a" flood-opacity="0.2"/>
+    </filter>
+  </defs>
+  <!-- b-tadasu-kanji.svg on the macOS icon grid: an 824px tile centred in 1024 -->
+  <g transform="translate(100 100) scale(6.4375)">
+    <rect x="0" y="0" width="128" height="128" rx="29" fill="#f8fafc" filter="url(#shadow)"/>
+    <g stroke="#1e293b" stroke-width="11" stroke-linecap="round" fill="none">
+      <path d="M32 30 H96"/><path d="M66 30 V98"/><path d="M66 63 H90"/><path d="M40 62 V98"/>
+    </g>
+    <path d="M26 100 q5.5 -8 11 0 t11 0 t11 0 t11 0 t11 0 t11 0 t11 0" fill="none" stroke="#ef4444" stroke-width="8" stroke-linecap="round"/>
+  </g>
+</svg>
