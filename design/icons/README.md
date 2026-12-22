@@ -9,3 +9,5 @@
 
 小さいサイズ用は線を太くし、細部を省いている（16px では波線を直線にしている）。
 色は画面に合わせている: スレート（`#1e293b` など）、黄（`#fde68a`、`.fc-level-3`）、赤（`#ef4444`、`.fc-level-4` の波線）。
+
+Mac の起動用アプリには、`b-tadasu-kanji.svg` を macOS のアイコンの枠（1024px の中に 824px のタイル）に置いた `b-tadasu-kanji-macos.svg` を使う。変えたら `./scripts/make_icon.sh` で `backend/app/assets/Tadasu.icns` を作り直す。
