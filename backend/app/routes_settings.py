@@ -40,7 +40,11 @@ from app.services.retriever import Retriever
 router = APIRouter(prefix="/api/settings")
 
 _PATHS = {"paperpile_dir": "PDF フォルダ", "paperpile_bib": "BibTeX ファイル"}
-_URLS = {"paperpile_bib_url": "BibTeX の URL", "ollama_base_url": "Ollama の URL"}
+_URLS = {
+    "paperpile_bib_url": "BibTeX の URL",
+    "ollama_base_url": "Ollama の URL",
+    "openai_base_url": "OpenAI 互換 API の URL",
+}
 
 
 def env_path() -> Path:
@@ -102,8 +106,9 @@ def _clean(update: SettingsUpdate) -> dict[str, str]:
             if not ok:  # the URL itself may be a secret: do not repeat it
                 raise _bad(f"{_URLS[field]}は http:// か https:// で始まる形で入力してください。")
         values[field] = text
-    if not values.get("ollama_base_url", "x"):
-        values["ollama_base_url"] = Settings.model_fields["ollama_base_url"].default
+    for field in ("ollama_base_url", "openai_base_url"):  # cleared: back to the default
+        if not values.get(field, "x"):
+            values[field] = Settings.model_fields[field].default
     return values
 
 

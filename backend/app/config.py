@@ -7,7 +7,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from app.paths import ENV_FILES
 
-LLMProvider = Literal["anthropic", "gemini", "ollama"]
+# "openai": any OpenAI-compatible Chat Completions API (OpenAI, Gemini, OpenRouter, LM Studio...).
+# "gemini" (native API) is kept for settings made before; the app no longer offers it.
+LLMProvider = Literal["anthropic", "openai", "ollama", "gemini"]
 
 
 class Settings(BaseSettings):
@@ -64,6 +66,8 @@ class Settings(BaseSettings):
     strict_llm_model: str | None = None
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
+    openai_base_url: str = "https://api.openai.com/v1"
+    openai_api_key: str | None = None  # local servers (LM Studio, llama.cpp) need none
     ollama_base_url: str = "http://localhost:11434"
     # Context window (tokens) for prompt and answer. Larger uses more memory.
     ollama_num_ctx: int = 16384

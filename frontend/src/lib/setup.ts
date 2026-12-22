@@ -7,6 +7,7 @@ export const RECOMMENDED_OLLAMA = "qwen3:4b-instruct";
 const PREFERRED: Record<LLMProvider, string> = {
   anthropic: "claude-opus-5-5",
   gemini: "gemini-4-hydrogen",
+  openai: "", // each service names its models differently
   ollama: RECOMMENDED_OLLAMA,
 };
 

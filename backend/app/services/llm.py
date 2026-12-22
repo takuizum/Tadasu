@@ -4,6 +4,7 @@ Every call returns an instance of a Pydantic model, so callers never parse free 
 - Anthropic: structured outputs (`output_config.format`) with the model's JSON Schema.
 - Gemini: `generateContent` with `responseFormat` set to the JSON Schema (plain HTTP).
 - Ollama: `/api/chat` with `format` set to the JSON Schema.
+- OpenAI-compatible: `/chat/completions` with `response_format` set to the JSON Schema.
 Keep output models flat (Literal instead of Enum, no nested models) so the schema has no
 `$defs`/`$ref`, which small local models handle poorly.
 """
@@ -174,6 +175,58 @@ def _gemini_text(data: dict[str, Any]) -> str:
     return "".join(p.get("text", "") for p in parts if not p.get("thought"))
 
 
+def _strict_schema(output: type[BaseModel]) -> dict[str, Any]:
+    """OpenAI's strict mode wants every object closed. Output models are flat (no $defs)."""
+    schema = output.model_json_schema()
+    schema["additionalProperties"] = False
+    return schema
+
+
+class OpenAICompatibleLLM:
+    """Any service that speaks OpenAI's Chat Completions: OpenAI, Gemini, OpenRouter, a local
+    LM Studio or llama.cpp server, Ollama's /v1. Sends no sampling options and no token cap:
+    reasoning models reject them, and the services disagree on their names."""
+
+    def __init__(self, model: str, client: httpx.AsyncClient, api_key: str | None) -> None:
+        self.model = model
+        self.client = client
+        self.api_key = api_key
+
+    async def generate(self, system: str, prompt: str, output: type[T]) -> T:
+        headers = {"Authorization": f"Bearer {self.api_key}"} if self.api_key else {}
+        body: dict[str, Any] = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": prompt},
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": output.__name__,
+                    "schema": _strict_schema(output),
+                    "strict": True,
+                },
+            },
+        }
+        if self.client.base_url.host == "api.openai.com":
+            # Do not keep the manuscript for evals or distillation. Only OpenAI's own API:
+            # other services may refuse a field they do not know.
+            body["store"] = False
+        r = await self.client.post("chat/completions", headers=headers, json=body)
+        r.raise_for_status()
+        choice = (r.json().get("choices") or [{}])[0]
+        message = choice.get("message") or {}
+        if message.get("refusal") or choice.get("finish_reason") == "content_filter":
+            raise RefusalError("the model declined to answer")
+        if choice.get("finish_reason") == "length":
+            raise LLMError("answer cut off at the token limit")
+        content = message.get("content")
+        if not isinstance(content, str):
+            raise LLMError("no text in response")
+        return output.model_validate_json(content)
+
+
 class OllamaLLM:
     # Ollama's default has no limit: a small model can repeat itself until the timeout. Normal
     # answers are under 400 tokens; a long selected range with a rewrite needs more.
@@ -223,7 +276,7 @@ def describe_llm_error(
     label = f"{provider}/{model}" if model else provider
 
     if isinstance(exc, MissingAPIKeyError):
-        name = "Gemini" if provider == "gemini" else "Anthropic"
+        name = {"gemini": "Gemini", "openai": "OpenAI 互換 API の"}.get(provider, "Anthropic")
         return f"{name} APIキーが設定されていません（「設定」タブで入力してください）。"
     if isinstance(exc, (anthropic.AuthenticationError, anthropic.PermissionDeniedError)):
         return "Anthropic APIキーが無効または権限がありません（「設定」タブで確認してください）。"
@@ -245,6 +298,10 @@ def describe_llm_error(
     if isinstance(exc, anthropic.AnthropicError):
         return f"Anthropic クライアントエラー: {exc}"
 
+    if provider == "openai" and isinstance(exc, httpx.HTTPStatusError):
+        return _describe_openai_status(exc.response, model)
+    if provider == "openai" and isinstance(exc, httpx.ConnectError):
+        return "OpenAI 互換 API に接続できません。「設定」タブで URL を確認してください（手元のサーバーなら起動しているかも）。"
     if provider == "gemini" and isinstance(exc, httpx.HTTPStatusError):
         return _describe_gemini_status(exc.response, model)
     if provider == "gemini" and isinstance(exc, httpx.ConnectError):
@@ -277,6 +334,36 @@ def describe_llm_error(
     if isinstance(exc, (ValidationError, LLMError)):
         return f"LLM（{label}）から有効な構造化出力を受け取れませんでした。対応モデルか確認してください。"
     return f"LLM照合に失敗しました: {exc}"
+
+
+def _describe_openai_status(response: httpx.Response, model: str | None) -> str:
+    code = response.status_code
+    try:
+        error = response.json().get("error")
+        detail = str(error.get("message") if isinstance(error, dict) else error or "")[:200]
+    except (ValueError, AttributeError):
+        detail = ""
+    if code in (401, 403):
+        return "OpenAI 互換 API の APIキーが無効か、権限がありません（「設定」タブで確認してください）。"
+    if code == 404:
+        return (
+            f"OpenAI 互換 API でモデル「{model}」か URL が見つかりません。"
+            "URL は /v1 などの、/chat/completions の手前までを入力してください。"
+        )
+    if code == 429:
+        return (
+            "OpenAI 互換 API の利用上限に達しました。しばらく待ってから「再検証」を押してください。"
+        )
+    if code == 400 and ("response_format" in detail or "json_schema" in detail):
+        return (
+            f"モデル「{model}」は、決まった形式（JSON Schema）での回答に対応していないようです。"
+            "別のモデルかサービスを選んでください。"
+        )
+    if code in (500, 502, 503, 504):
+        return f"OpenAI 互換 API が混み合っているか、一時的に止まっています（HTTP {code}）。"
+    return f"OpenAI 互換 API がエラーを返しました（HTTP {code}）" + (
+        f": {detail}" if detail else "。"
+    )
 
 
 def _describe_gemini_status(response: httpx.Response, model: str | None) -> str:
@@ -319,6 +406,13 @@ def make_llm(provider: LLMProvider, model: str | None, settings: Settings) -> St
             timeout=settings.llm_timeout_seconds,
         )
         return GeminiLLM(model, client, settings.gemini_api_key)
+    if provider == "openai":
+        client = httpx.AsyncClient(
+            # The trailing slash keeps the path: "chat/completions" is joined after /v1
+            base_url=settings.openai_base_url.rstrip("/") + "/",
+            timeout=settings.llm_timeout_seconds,
+        )
+        return OpenAICompatibleLLM(model, client, settings.openai_api_key)
     if provider == "ollama":
         client = httpx.AsyncClient(
             base_url=settings.ollama_base_url, timeout=settings.llm_timeout_seconds

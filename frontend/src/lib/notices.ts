@@ -10,6 +10,7 @@ export interface Notice {
 const LLM_CAUSES = new Set([
   "anthropic_key_missing",
   "gemini_key_missing",
+  "openai_key_missing",
   "ollama_model_missing",
   "ollama_unreachable",
 ]);

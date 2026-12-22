@@ -274,6 +274,7 @@ class EditableSettings(BaseModel):
     light_llm_provider: LLMProvider
     light_llm_model: str | None
     ollama_base_url: str
+    openai_base_url: str
     llm_timeout_seconds: float
     paperpile_dir: str | None
     paperpile_bib: str | None
@@ -296,6 +297,7 @@ class SecretsSet(BaseModel):
 
     anthropic_api_key: bool
     gemini_api_key: bool
+    openai_api_key: bool
     tavily_api_key: bool
     semantic_scholar_api_key: bool
     paperpile_bib_url: bool  # the URL contains an access token
@@ -321,6 +323,7 @@ class SettingsUpdate(BaseModel):
     light_llm_provider: LLMProvider = "ollama"
     light_llm_model: str | None = None
     ollama_base_url: str | None = None
+    openai_base_url: str | None = None
     llm_timeout_seconds: float = Field(default=120, ge=5, le=3600)
     paperpile_dir: str | None = None
     paperpile_bib: str | None = None
@@ -337,6 +340,7 @@ class SettingsUpdate(BaseModel):
     ollama_num_ctx: int = Field(default=16384, ge=2048, le=262144)
     anthropic_api_key: str | None = None
     gemini_api_key: str | None = None
+    openai_api_key: str | None = None
     tavily_api_key: str | None = None
     semantic_scholar_api_key: str | None = None
     paperpile_bib_url: str | None = None

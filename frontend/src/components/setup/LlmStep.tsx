@@ -3,7 +3,7 @@ import { listModels, testConnection, updateSettings } from "../../lib/api";
 import { isInstalled, pickModel, RECOMMENDED_OLLAMA } from "../../lib/setup";
 import type { LLMProvider, ModelList, SettingsInfo, SettingsUpdate } from "../../types/factcheck";
 import { ModelPicker } from "../ModelPicker";
-import { ProviderNote } from "../ProviderNote";
+import { OpenAIUrlHint, ProviderNote, TokenNote } from "../ProviderNote";
 import { OllamaMissing } from "./OllamaMissing";
 import { OllamaPull } from "./OllamaPull";
 import { INPUT, LINK, PRIMARY } from "./parts";
@@ -11,18 +11,19 @@ import { INPUT, LINK, PRIMARY } from "./parts";
 const CHOICES: { id: LLMProvider; name: string; description: string }[] = [
   {
     id: "ollama",
-    name: "Ollama（このパソコンで動かす）",
-    description: "無料。原稿を外に送りません。未発表の原稿に向きますが、判定は Claude などより遅めです。",
-  },
-  {
-    id: "gemini",
-    name: "Gemini（Google）",
-    description: "Google のアカウントで APIキーを作ります。無料枠は、公開してよい文章だけに使ってください。",
+    name: "Ollama",
+    description: "このパソコンでモデルを動かします。原稿を外に送りません。判定は API より遅めです。",
   },
   {
     id: "anthropic",
-    name: "Claude（Anthropic）",
-    description: "有料です。APIキーを作り、支払いを設定して使います。",
+    name: "Claude",
+    description: "Anthropic の APIキーで使います。",
+  },
+  {
+    id: "openai",
+    name: "OpenAI 互換 API",
+    description:
+      "OpenAI と同じ形式の API です。OpenAI・Gemini・OpenRouter・LM Studio などを、URL と APIキーで使います。",
   },
 ];
 
@@ -48,21 +49,39 @@ export function LlmStep({ info, onSaved }: Props) {
     saved.strict_llm_model ? saved.strict_llm_provider : null,
   );
   const [key, setKey] = useState("");
+  // The saved URL, unless it is still the default nobody chose
+  const [url, setUrl] = useState(
+    saved.strict_llm_provider === "openai" || saved.openai_base_url !== info.defaults.openai_base_url
+      ? saved.openai_base_url
+      : "",
+  );
   const [model, setModel] = useState(saved.strict_llm_model ?? "");
   const [list, setList] = useState<ModelList | "loading" | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef(0);
 
-  const service = provider && provider !== "ollama" ? KEYS[provider] : null;
-  const hasKey = service ? key !== "" || info.secrets_set[service.field] : true;
+  const service = provider === "anthropic" || provider === "gemini" ? KEYS[provider] : null;
+  const openai = provider === "openai";
+  // OpenAI-compatible servers on this computer need no key; the URL is what matters
+  const ready = service ? key !== "" || info.secrets_set[service.field] : !openai || url !== "";
+
+  const access = useCallback(
+    (p: LLMProvider, newKey: string, newUrl: string): SettingsUpdate => {
+      if (p === "openai") {
+        return { openai_base_url: newUrl, ...(newKey ? { openai_api_key: newKey } : {}) };
+      }
+      if ((p === "anthropic" || p === "gemini") && newKey) return { [KEYS[p].field]: newKey };
+      return {};
+    },
+    [],
+  );
 
   const load = useCallback(
-    async (p: LLMProvider, newKey: string) => {
+    async (p: LLMProvider, newKey: string, newUrl: string) => {
       const current = ++request.current;
       setList("loading");
-      const changes: SettingsUpdate =
-        p !== "ollama" && newKey ? { [KEYS[p].field]: newKey } : {};
+      const changes = access(p, newKey, newUrl);
       const result = await listModels(p, changes).catch(
         (e: Error): ModelList => ({ ok: false, models: [], message: e.message }),
       );
@@ -71,15 +90,16 @@ export function LlmStep({ info, onSaved }: Props) {
       const before = saved.strict_llm_provider === p ? (saved.strict_llm_model ?? "") : "";
       if (result.ok) setModel((m) => pickModel(p, result.models, m || before));
     },
-    [saved.strict_llm_provider, saved.strict_llm_model],
+    [saved.strict_llm_provider, saved.strict_llm_model, access],
   );
 
-  // Ask for the models once the key is complete: pasted, or typing has paused
+  // Ask for the models once the key (and URL) is complete: pasted, or typing has paused
   useEffect(() => {
-    if (!provider || !hasKey) return;
-    const timer = setTimeout(() => void load(provider, key), key ? KEY_DELAY_MS : 0);
+    if (!provider || !ready) return;
+    const typed = key !== "" || (provider === "openai" && url !== "");
+    const timer = setTimeout(() => void load(provider, key, url), typed ? KEY_DELAY_MS : 0);
     return () => clearTimeout(timer);
-  }, [provider, key, hasKey, load]);
+  }, [provider, key, url, ready, load]);
 
   const choose = (p: LLMProvider) => {
     request.current += 1; // an answer about the other service is no longer wanted
@@ -98,7 +118,7 @@ export function LlmStep({ info, onSaved }: Props) {
       const changes: SettingsUpdate = {
         strict_llm_provider: provider,
         strict_llm_model: model,
-        ...(service && key ? { [service.field]: key } : {}),
+        ...access(provider, key, url),
       };
       const test = await testConnection("strict_llm", changes);
       if (test.ok) onSaved(await updateSettings(changes));
@@ -144,6 +164,47 @@ export function LlmStep({ info, onSaved }: Props) {
       </fieldset>
 
       {provider && <ProviderNote provider={provider} />}
+      {provider && provider !== "ollama" && <TokenNote />}
+
+      {openai && (
+        <label className="block space-y-0.5">
+          <span className="text-xs font-medium text-slate-700">API の URL</span>
+          <input
+            type="text"
+            value={url}
+            onChange={(e) => {
+              setUrl(e.target.value.trim());
+              setError(null);
+            }}
+            disabled={busy}
+            placeholder={info.defaults.openai_base_url}
+            autoComplete="off"
+            spellCheck={false}
+            className={INPUT}
+          />
+          <span className="block text-xs text-slate-500">
+            <OpenAIUrlHint />
+          </span>
+        </label>
+      )}
+      {openai && (
+        <label className="block space-y-0.5">
+          <span className="text-xs font-medium text-slate-700">APIキー（要らないサービスなら空のまま）</span>
+          <input
+            type="password"
+            value={key}
+            onChange={(e) => {
+              setKey(e.target.value.trim());
+              setError(null);
+            }}
+            disabled={busy}
+            placeholder={info.secrets_set.openai_api_key ? "設定済み（変更するときだけ入力）" : ""}
+            autoComplete="new-password"
+            className={INPUT}
+          />
+          <span className="block text-xs text-slate-500">キーはこのパソコンの中にだけ保存します。</span>
+        </label>
+      )}
 
       {service && (
         <label className="block space-y-0.5">
@@ -170,7 +231,7 @@ export function LlmStep({ info, onSaved }: Props) {
       )}
 
       {list === "loading" && <p className="text-xs text-slate-500">使えるモデルを調べています…</p>}
-      {loaded && !loaded.ok && ollama && <OllamaMissing onRetry={() => void load("ollama", "")} />}
+      {loaded && !loaded.ok && ollama && <OllamaMissing onRetry={() => void load("ollama", "", "")} />}
       {loaded && !loaded.ok && !ollama && (
         <p role="alert" className="text-xs text-red-600">
           ⚠ {loaded.message}
@@ -184,18 +245,20 @@ export function LlmStep({ info, onSaved }: Props) {
           <OllamaPull
             model={RECOMMENDED_OLLAMA}
             size="約2.5GB"
-            onDone={() => void load("ollama", "")}
+            onDone={() => void load("ollama", "", "")}
           />
         </div>
       )}
-      {options.length > 0 && (
+      {/* Some OpenAI-compatible services list no models: the name is typed then */}
+      {(options.length > 0 || (openai && loaded)) && (
         <label className="block space-y-0.5">
           <span className="text-xs font-medium text-slate-700">モデル</span>
           <ModelPicker
+            key={options.length ? "list" : "text"}
             value={model}
             options={options}
             emptyLabel="選んでください"
-            placeholder=""
+            placeholder={options.length ? "" : "サービスでのモデル名"}
             disabled={busy}
             className={INPUT}
             onChange={(m) => {
@@ -211,7 +274,7 @@ export function LlmStep({ info, onSaved }: Props) {
           <button
             type="button"
             onClick={() => void save()}
-            disabled={busy || !model || !hasKey || list === "loading"}
+            disabled={busy || !model || !ready || list === "loading"}
             className={PRIMARY}
           >
             {busy ? "試しています…" : "接続を試して保存"}
