@@ -246,3 +246,23 @@ def test_openai_compatible_unfinished_or_refused_answers(body, error):
     llm, _ = openai_llm(body)
     with pytest.raises(error):
         asyncio.run(llm.generate("sys", "q", Out))
+
+
+def test_openai_compatible_strips_unsupported_constraints_for_verdict_output():
+    from app.services.verifier import VerdictOutput
+
+    payload = json.dumps(
+        {
+            "rationale": "主張と根拠[1]が一致する。",
+            "status": "supported",
+            "supporting_evidence": [1],
+            "truth_probability": 0.95,
+        }
+    )
+    llm, seen = openai_llm(openai_answer(content=payload), key="sk-x")
+    verdict = asyncio.run(llm.generate("sys", "q", VerdictOutput))
+    assert verdict.status == "supported" and verdict.probability == 0.95
+    schema = json.loads(seen[0].content)["response_format"]["json_schema"]["schema"]
+    assert schema["additionalProperties"] is False
+    prob_schema = schema["properties"]["truth_probability"]
+    assert "minimum" not in prob_schema and "maximum" not in prob_schema

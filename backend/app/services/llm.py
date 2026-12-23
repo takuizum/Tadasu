@@ -175,11 +175,46 @@ def _gemini_text(data: dict[str, Any]) -> str:
     return "".join(p.get("text", "") for p in parts if not p.get("thought"))
 
 
+# Keywords OpenAI's strict JSON Schema rejects (400). Pydantic still enforces them when parsing.
+_OPENAI_UNSUPPORTED_SCHEMA_KEYS = frozenset(
+    {
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+        "pattern",
+        "format",
+        "minItems",
+        "maxItems",
+        "uniqueItems",
+        "minProperties",
+        "maxProperties",
+    }
+)
+
+
+def _clean_strict_node(node: Any) -> Any:
+    if isinstance(node, list):
+        return [_clean_strict_node(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+    cleaned = {
+        k: _clean_strict_node(v)
+        for k, v in node.items()
+        if k not in _OPENAI_UNSUPPORTED_SCHEMA_KEYS
+    }
+    if cleaned.get("type") == "object" or "properties" in cleaned:
+        cleaned["additionalProperties"] = False
+    return cleaned
+
+
 def _strict_schema(output: type[BaseModel]) -> dict[str, Any]:
-    """OpenAI's strict mode wants every object closed. Output models are flat (no $defs)."""
-    schema = output.model_json_schema()
-    schema["additionalProperties"] = False
-    return schema
+    """OpenAI's strict mode wants every object closed and rejects range/length keywords
+    (e.g. `minimum`/`maximum` on VerdictOutput). Output models are flat (no $defs)."""
+    return _clean_strict_node(output.model_json_schema())
 
 
 class OpenAICompatibleLLM:
