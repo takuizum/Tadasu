@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import shutil
 import sqlite3
+import sys
 from contextlib import closing
 from pathlib import Path
 
@@ -61,7 +62,7 @@ def import_from(source: Path, home: Path) -> list[str]:
         done.append("追加した PDF")
     if old_models.is_dir():  # symlinks=True: the Hugging Face cache links to its own blobs
         shutil.rmtree(new_models, ignore_errors=True)
-        shutil.copytree(old_models, new_models, symlinks=True)
+        shutil.copytree(old_models, new_models, symlinks=sys.platform != "win32")
         done.append("ダウンロード済みのモデル")
     if old_db.is_file():
         _copy_index(old_db, new_db, new_sources)

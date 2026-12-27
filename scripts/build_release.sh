@@ -17,6 +17,7 @@ rm -f release/.gitignore
 uv export --directory backend --frozen --no-dev --no-emit-project --no-hashes --quiet \
   --output-file ../release/constraints.txt
 sed "s/@VERSION@/$VERSION/" scripts/install.sh > release/install.sh
+sed "s/@VERSION@/$VERSION/" scripts/install.ps1 > release/install.ps1
 
 for f in app/web/index.html app/web/licenses.txt licenses/LICENSE; do
   unzip -l "release/tadasu-$VERSION-py3-none-any.whl" | grep -q "$f" || {

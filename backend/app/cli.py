@@ -156,10 +156,13 @@ def main(argv: list[str] | None = None) -> None:
 
     if (running := _running_code(url)) is not None:
         if running != code_version():
-            sys.exit(
-                f"更新前の Tadasu が動いたままです: {url}\n"
+            how = (
                 "Dock の Tadasu を終了するか、起動したターミナルで Ctrl+C を押してから、"
-                "もう一度起動してください。"
+                if sys.platform == "darwin"
+                else "起動したターミナルで Ctrl+C を押して終了してから、"
+            )
+            sys.exit(
+                f"更新前の Tadasu が動いたままです: {url}\n{how}もう一度起動してください。"
             )
         print(f"Tadasu はすでに起動しています: {url}")
         if not args.no_browser:

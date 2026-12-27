@@ -19,8 +19,10 @@ trap cleanup EXIT
 UV_CACHE_DIR="$(uv cache dir)" UV_PYTHON_INSTALL_DIR="$(uv python dir)" \
   HOME="$WORK/home" UV_TOOL_DIR="$WORK/tools" UV_TOOL_BIN_DIR="$WORK/bin" \
   TADASU_RELEASE_URL="$PWD/release" sh release/install.sh
-test -f "$WORK/home/Applications/Tadasu.app/Contents/Resources/applet.icns"
-codesign --verify --strict "$WORK/home/Applications/Tadasu.app"
+if [ "$(uname -s)" = "Darwin" ]; then
+  test -f "$WORK/home/Applications/Tadasu.app/Contents/Resources/applet.icns"
+  codesign --verify --strict "$WORK/home/Applications/Tadasu.app"
+fi
 
 TADASU_HOME="$WORK/data" "$WORK/bin/tadasu" --no-browser --port "$PORT" > "$WORK/log" 2>&1 &
 SERVER=$!

@@ -1,6 +1,7 @@
 """Installed copy: where its data lives, and taking over the data of a checkout."""
 
 import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,12 +23,16 @@ def repo(tmp_path):
     (data / "sources" / "abc.pdf").write_bytes(b"%PDF")
     blob = data / "models" / "blobs" / "x"
     blob.parent.mkdir(parents=True)
-    blob.write_text("weights")
-    (data / "models" / "link").symlink_to("blobs/x")
+    blob.write_text("weights", encoding="utf-8")
+    if sys.platform != "win32":
+        (data / "models" / "link").symlink_to("blobs/x")
     (root / "papers").mkdir()
-    (root / "backend" / ".env").write_text("ANTHROPIC_API_KEY=old\nMAX_EVIDENCE=7\n")
+    (root / "backend" / ".env").write_text(
+        "ANTHROPIC_API_KEY=old\nMAX_EVIDENCE=7\n", encoding="utf-8"
+    )
     (root / ".env").write_text(
-        "ANTHROPIC_API_KEY=sk-root\nDB_PATH=data/tadasu.sqlite3\nPAPERPILE_DIR=../papers\n"
+        "ANTHROPIC_API_KEY=sk-root\nDB_PATH=data/tadasu.sqlite3\nPAPERPILE_DIR=../papers\n",
+        encoding="utf-8",
     )
     return root
 
@@ -46,16 +51,19 @@ def test_import_copies_everything_and_leaves_the_old_folder(repo, tmp_path):
     copied.close()
     assert found["paperpile"] == "/drive/Smith 2020 - X.pdf"
     # Not the original: deleting the source here would delete that file
-    assert found["pdf"] == "data/sources/abc.pdf"
+    assert Path(found["pdf"]) == Path("data/sources/abc.pdf")
     assert (home / found["pdf"]).read_bytes() == b"%PDF"
-    assert (home / "data/models/link").is_symlink()
-    assert (home / "data/models/link").read_text() == "weights"
+    assert (home / "data/models/blobs/x").read_text(encoding="utf-8") == "weights"
+    if sys.platform != "win32":
+        assert (home / "data/models/link").is_symlink()
+        assert (home / "data/models/link").read_text(encoding="utf-8") == "weights"
 
-    env = (home / ".env").read_text()
+    env = (home / ".env").read_text(encoding="utf-8")
     assert "ANTHROPIC_API_KEY=sk-root" in env and "MAX_EVIDENCE=7" in env  # root file wins
     assert "DB_PATH" not in env and str((repo / "papers").resolve()) in env
-    assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600
-    assert stat.S_IMODE(home.stat().st_mode) == 0o700
+    if sys.platform != "win32":
+        assert stat.S_IMODE((home / ".env").stat().st_mode) == 0o600
+        assert stat.S_IMODE(home.stat().st_mode) == 0o700
     assert (repo / ".env").is_file() and (repo / "backend/data/sources/abc.pdf").is_file()
 
 
@@ -100,6 +108,12 @@ def test_home_is_the_checkout_unless_installed(monkeypatch, tmp_path):
     monkeypatch.setattr(paths, "IS_CHECKOUT", False)
     monkeypatch.setattr(paths.sys, "platform", "darwin")
     assert paths.home_dir() == Path.home() / "Library/Application Support/Tadasu"
+    monkeypatch.setattr(paths.sys, "platform", "linux")
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    assert paths.home_dir() == tmp_path / "xdg" / "tadasu"
+    monkeypatch.setattr(paths.sys, "platform", "win32")
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    assert paths.home_dir() == tmp_path / "local" / "Tadasu"
     monkeypatch.setenv("TADASU_HOME", str(tmp_path / "x"))
     assert paths.home_dir() == tmp_path / "x"
 
