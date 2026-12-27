@@ -14,7 +14,11 @@ concurrency:
 
 jobs:
   backend:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     env:
       UV_PYTHON_PREFERENCE: only-managed
     steps:
@@ -23,9 +27,15 @@ jobs:
         with:
           enable-cache: true
           cache-dependency-glob: backend/uv.lock
-      - name: Lint and test
+      - name: Sync dependencies
         working-directory: backend
-        run: uv sync --frozen && uv run ruff check . && uv run pytest -q
+        run: uv sync --frozen
+      - name: Lint
+        working-directory: backend
+        run: uv run ruff check .
+      - name: Test
+        working-directory: backend
+        run: uv run pytest -q
 
   frontend:
     runs-on: ubuntu-latest

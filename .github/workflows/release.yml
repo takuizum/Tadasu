@@ -1,6 +1,6 @@
 # Push a tag like v0.2.0 (the version in backend/pyproject.toml) to publish a release:
-# tests, the release build, an install-and-start check, then a GitHub Release with the files
-# install.sh downloads. The latest release's install.sh is what README tells users to run.
+# tests, the release build, install-and-start checks on macOS / Linux / Windows, then a GitHub
+# Release with the files install.sh / install.ps1 download.
 name: release
 
 on:
@@ -11,10 +11,10 @@ permissions:
   contents: write
 
 jobs:
-  release:
-    runs-on: macos-latest  # Apple silicon, the only platform install.sh accepts
+  build:
+    runs-on: ubuntu-latest
     env:
-      # The runner's own Python cannot load SQLite extensions (sqlite-vec), as install.sh's
+      # The runner's own Python may not load SQLite extensions (sqlite-vec), as install.sh's
       # --managed-python avoids for users
       UV_PYTHON_PREFERENCE: only-managed
     steps:
@@ -41,9 +41,47 @@ jobs:
         working-directory: frontend
         run: npm ci && npm run typecheck && npm test
 
-      - run: ./scripts/build_release.sh
-      - run: ./scripts/smoke_test.sh
+      - name: Build release artifacts
+        run: ./scripts/build_release.sh
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-files
+          path: release/
+          if-no-files-found: error
+
+  smoke-test:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      UV_PYTHON_PREFERENCE: only-managed
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: release
+      - name: Smoke test (macOS / Linux)
+        if: runner.os != 'Windows'
+        run: ./scripts/smoke_test.sh
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: ./scripts/smoke_test.ps1
+
+  publish:
+    needs: [build, smoke-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: release-files
+          path: release
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}

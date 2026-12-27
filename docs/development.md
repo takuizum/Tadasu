@@ -59,11 +59,12 @@ cd backend && uv run python eval/sciciteval.py run --llm ollama:qwen3:4b-instruc
 ## 配布物を作る・公開する
 
 ```bash
-./scripts/build_release.sh   # release/ に wheel・依存のバージョン一覧・install.sh を作る（公開はしない）
-./scripts/smoke_test.sh      # release/ を使い捨ての場所に入れ、起動して画面と API を確かめる
+./scripts/build_release.sh   # release/ に wheel・依存のバージョン一覧・install.sh・install.ps1 を作る（公開はしない）
+./scripts/smoke_test.sh      # release/ を使い捨ての場所に入れ、起動して画面と API を確かめる（macOS / Linux）
+# Windows では pwsh scripts/smoke_test.ps1
 ```
 
-公開は、`backend/pyproject.toml` の `version` を上げてから、同じ番号のタグを push します。GitHub Actions（`.github/workflows/release.yml`）がテスト・ビルド・上の確認を行い、GitHub Release を作ります。README の1行は、いちばん新しい Release の `install.sh` を使います。
+公開は、`backend/pyproject.toml` の `version` を上げてから、同じ番号のタグを push します。GitHub Actions（`.github/workflows/release.yml`）がテスト・ビルド・macOS / Linux / Windows での動作確認を行い、GitHub Release を作ります。README のインストール手順は、いちばん新しい Release の `install.sh` / `install.ps1` を使います。
 
 ```bash
 git tag v0.1.0 && git push origin v0.1.0

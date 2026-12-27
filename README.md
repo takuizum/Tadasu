@@ -46,20 +46,30 @@
 
 **弱み・向いていないこと（Cons）**
 
-- **セットアップとマシン性能が必要:** ブラウザを開くだけのクラウド型ツールと違い、手元への導入が必要です。ローカル LLM を実用的な速さで動かすには一定のメモリや計算性能が必要です（配布版は現状 Apple シリコンの Mac のみ）。
+- **セットアップとマシン性能が必要:** ブラウザを開くだけのクラウド型ツールと違い、手元への導入が必要です。ローカル LLM を実用的な速さで動かすには一定のメモリや計算性能が必要です。
 - **架空引用・撤回論文・書誌書式の検査はしない:** DOI の実在確認や撤回論文の検知、参考文献リストの書式チェックには RefRunner・Scite・SciSpace などの専用ツールが向いています。
 - **広い文献探索や自動ドラフト生成には向かない:** 読み込んだ資料との照合が中心のため、関連論文を網羅的に探したいときや、複数資料をまとめて要約・下書きしたいときは文献検索ツールや NotebookLM などとの併用が実用的です。
 - **Word（`.docx`）の直接編集や共同編集には非対応:** Word ベースでの執筆や複数人でのリアルタイム共同編集は想定していません。
 
-## インストールと初期設定（Mac）
+## インストールと初期設定
 
-Apple シリコンの Mac（macOS 14 以降）なら、ターミナルで次のコマンドを実行するだけでインストールできます。git や Node.js、管理者権限は不要です。
+macOS（Apple シリコン、macOS 14 以降）・Linux（x86_64 / arm64）・Windows（64 ビット）に対応しています。git や Node.js、管理者権限は不要です。
+
+**macOS / Linux（ターミナル）:**
 
 ```bash
 curl -LsSf https://github.com/takuizum/Tadasu/releases/latest/download/install.sh | sh
 ```
 
-- インストールが終わると `~/Applications` に Tadasu が作成されます。Launchpad や Spotlight から起動するとブラウザで画面が開きます。
+**Windows（PowerShell）:**
+
+```powershell
+irm https://github.com/takuizum/Tadasu/releases/latest/download/install.ps1 | iex
+```
+
+- **起動方法:**
+  - **macOS:** `~/Applications` に `Tadasu.app` が作成されます。Launchpad や Spotlight から起動するとブラウザで画面が開きます（ターミナルから `tadasu` でも起動可）。
+  - **Linux / Windows:** 新しいターミナル（または PowerShell）を開いて `tadasu` を実行するとブラウザで画面が開きます。終了は `Ctrl+C` です。
 - 初回起動時に設定ガイドが表示されます。次の3つを設定すると使い始められます。
   1. **判定する AI（LLM）:** Ollama・Claude・OpenAI 互換 API から選んで接続を確認します。
   2. **検索用のモデル:** ボタンから `qwen3-embedding:0.6b`（約640MB）を取得します（[Ollama](https://ollama.com) が必要）。
@@ -68,10 +78,11 @@ curl -LsSf https://github.com/takuizum/Tadasu/releases/latest/download/install.s
 
 ```bash
 uv tool uninstall tadasu
+# macOS で起動用アプリも消す場合:
 rm -rf ~/Applications/Tadasu.app
 ```
 
-> Windows / Linux 向けの配布版はまだありません。下の「開発環境のセットアップ」の手順でリポジトリから起動してください。ログやデータ移行（`--import-from`）などの詳細は [使い方・機能ガイド](docs/usage.md) を参照してください。
+> ログやデータ保存先、リポジトリからのデータ移行（`--import-from`）などの詳細は [使い方・機能ガイド](docs/usage.md) を参照してください。
 
 ## 基本的な使い方
 
@@ -143,6 +154,8 @@ flowchart TD
 ```bash
 ./tadasu
 ```
+
+Windows では `backend/` で `uv run tadasu` を実行してください。
 
 フロントエンド・バックエンドを個別にホットリロード起動して開発する場合は、2つのターミナルで実行します（画面は http://localhost:5173）。
 

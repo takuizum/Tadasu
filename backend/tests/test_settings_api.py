@@ -1,6 +1,7 @@
 """Settings tab API: edits .env without losing anything, never leaks secrets, applies at once."""
 
 import io
+import sys
 from pathlib import Path
 
 import httpx
@@ -49,7 +50,10 @@ def env(client, tmp_path, monkeypatch) -> Path:
     ):
         monkeypatch.delenv(name, raising=False)
     path = tmp_path / ".env"
-    path.write_text("# メモ\nUNKNOWN_KEY=keep me  # note\nOLLAMA_BASE_URL=http://127.0.0.1:9\n")
+    path.write_text(
+        "# メモ\nUNKNOWN_KEY=keep me  # note\nOLLAMA_BASE_URL=http://127.0.0.1:9\n",
+        encoding="utf-8",
+    )
     get_settings.cache_clear()
     return path
 
@@ -98,10 +102,12 @@ def test_last_duplicate_is_changed_and_expansion_is_refused():
 def test_new_env_file_is_private_and_existing_mode_is_kept(tmp_path):
     path = tmp_path / ".env"
     update_env_file(path, {"K": "1"})
-    assert path.stat().st_mode & 0o777 == 0o600
-    path.chmod(0o640)
+    if sys.platform != "win32":
+        assert path.stat().st_mode & 0o777 == 0o600
+        path.chmod(0o640)
     update_env_file(path, {"K": "2"})
-    assert path.stat().st_mode & 0o777 == 0o640
+    if sys.platform != "win32":
+        assert path.stat().st_mode & 0o777 == 0o640
     assert [p.name for p in tmp_path.glob(".*")] == [".env"]  # no temporary file left
 
 
@@ -115,7 +121,7 @@ def test_update_is_saved_and_applied_without_restart(client, env):
     )
     assert r.status_code == 200, r.text
     assert r.json()["values"]["strict_llm_model"] == "qwen3:4b-instruct"
-    text = env.read_text()
+    text = env.read_text(encoding="utf-8")
     assert "# メモ\nUNKNOWN_KEY=keep me  # note\n" in text
     assert read(text)["STRICT_LLM_MODEL"] == "qwen3:4b-instruct"
     # The running pipeline and the diagnostics both use the new model
@@ -153,7 +159,7 @@ def test_secrets_are_never_returned(client, env):
 
 
 def test_bad_values_leave_the_file_alone(client, env):
-    before = env.read_text()
+    before = env.read_text(encoding="utf-8")
     for body in (
         {"paperpile_dir": "/no/such/folder"},
         {"paperpile_bib_url": "file:///etc/SECRET"},
@@ -169,7 +175,7 @@ def test_bad_values_leave_the_file_alone(client, env):
         assert r.status_code == 422, body
         if "paperpile_bib_url" in body:
             assert "SECRET" not in r.text
-    assert env.read_text() == before
+    assert env.read_text(encoding="utf-8") == before
 
 
 def test_environment_variables_win_and_are_reported(client, env, monkeypatch):
@@ -181,7 +187,7 @@ def test_environment_variables_win_and_are_reported(client, env, monkeypatch):
 
 
 def test_other_sites_cannot_change_settings(client, env):
-    before = env.read_text()
+    before = env.read_text(encoding="utf-8")
     for origin in ("https://evil.example", "null"):
         r = client.put(
             "/api/settings",
@@ -189,12 +195,12 @@ def test_other_sites_cannot_change_settings(client, env):
             headers={"Origin": origin},
         )
         assert r.status_code == 403
-    assert env.read_text() == before
+    assert env.read_text(encoding="utf-8") == before
 
 
 def test_query_instruction_follows_the_embedding_model(client, env):
     """Copied from an older .env.example, the instruction must not stay for another model."""
-    with env.open("a") as f:
+    with env.open("a", encoding="utf-8") as f:
         f.write(
             'EMBEDDING_QUERY_PREFIX="Instruct: Given a claim from a paper, '
             'retrieve passages that support or refute it\\nQuery: "\n'
@@ -227,13 +233,13 @@ def test_advanced_settings_are_saved_and_checked(client, env):
     assert info["defaults"]["max_evidence"] == 12 and info["defaults"]["ollama_num_ctx"] == 16384
     r = client.put("/api/settings", json={"max_concurrent_claims": 2, "reranker_min_score": 0.05})
     assert r.status_code == 200, r.text
-    assert read(env.read_text())["RERANKER_MIN_SCORE"] == "0.05"
+    assert read(env.read_text(encoding="utf-8"))["RERANKER_MIN_SCORE"] == "0.05"
     assert client.app.state.settings.max_concurrent_claims == 2
     assert r.json()["defaults"]["max_concurrent_claims"] == 4
-    before = env.read_text()
+    before = env.read_text(encoding="utf-8")
     for bad in ({"vector_min_similarity": 1.5}, {"max_evidence": 0}, {"ollama_num_ctx": None}):
         assert client.put("/api/settings", json=bad).status_code == 422
-    assert env.read_text() == before
+    assert env.read_text(encoding="utf-8") == before
 
 
 def test_defaults_and_limits_match_the_settings():
@@ -282,7 +288,7 @@ def test_llm_is_tried_with_unsaved_values(client, env, monkeypatch, answer, ok, 
         return llm
 
     monkeypatch.setattr(connection_test, "make_llm", fake_make_llm)
-    before = env.read_text()
+    before = env.read_text(encoding="utf-8")
     result = run_test(
         client,
         "strict_llm",
@@ -293,7 +299,7 @@ def test_llm_is_tried_with_unsaved_values(client, env, monkeypatch, answer, ok, 
     assert result["ok"] is ok and text in result["message"]
     assert "SECRET" not in result["message"]
     assert seen == [("gemini", "m", "SECRET")] and len(llm.prompts) == 1
-    assert env.read_text() == before  # nothing is saved
+    assert env.read_text(encoding="utf-8") == before  # nothing is saved
 
 
 def test_llm_test_without_model_or_key(client, env):
@@ -356,7 +362,7 @@ def test_gemini_models_that_can_answer(client, env, monkeypatch):
     result = models(client, "gemini", gemini_api_key="SECRET")
     assert [m["id"] for m in result["models"]] == ["gemini-4-hydrogen"]
     assert result["models"][0]["label"] == "Gemini 4 Hydrogen"
-    assert "GEMINI_API_KEY" not in env.read_text()
+    assert "GEMINI_API_KEY" not in env.read_text(encoding="utf-8")
 
 
 def test_anthropic_models_that_can_answer(client, env, monkeypatch):
